@@ -29,3 +29,7 @@ Thumbs.db
 /reports/
 !pipeline-logs/**/*.log
 !pipeline-logs/**/coverage/
+
+# PA3 mock-issuer private signing key (test-only, never commit)
+**/keys/private.pem
+**/keys/*.key
