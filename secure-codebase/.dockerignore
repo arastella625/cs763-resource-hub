@@ -1,3 +1,11 @@
+# Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
+# Tool: Claude Code (claude-opus-5-5)
+# Prompt Summary: PA3 hardening — build-context exclusions; secrets (.env, private keys) never enter an image
+# AI Contribution: ~100% (generated)
+# Human Modifications: none yet
+# Human Verification Trail: [placeholder: reviewer / date / what was checked]
+# Confidence: pending
+
 .git
 .github
 .claude
@@ -12,3 +20,6 @@ pipeline-logs
 *.log
 Dockerfile
 docker-compose.yml
+# Private signing keys (test harness only). Only keys/jwks.json (public) is copied.
+keys/*.pem
+keys/*.key

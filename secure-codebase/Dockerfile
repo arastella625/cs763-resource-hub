@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
 # Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 # Tool: Claude Code (claude-opus-5-5)
-# Prompt Summary: PA2 functional baseline — multi-stage image; build stage also carries mock data and the seed for the compose migrate job
-# AI Contribution: ~100% (generated)
+# Prompt Summary: PA3 hardening — multi-stage image; non-root runtime (CWE-250) that carries only the public JWKS;
+#                 build stage also carries mock data and the seed for the compose migrate job
+# AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 # Human Modifications: none yet
-# Verification: pending human review
+# Human Verification Trail: [placeholder: reviewer / date / what was checked]
 # Confidence: pending
 
 
@@ -38,14 +39,21 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --omit=optional
 
-# ---- runtime: built output + production dependencies only ----
+# ---- runtime: built output + production dependencies only, run as a non-root user ----
 FROM node:${NODE_VERSION}-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
+# Files stay owned by root (read-only to the app user); nothing in /app is writable at runtime.
 COPY --from=build /app/package.json ./
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# The issuer's public verification keys (JWKS_PATH). Private keys never enter the build
+# context (.dockerignore); TOKEN_ENCRYPTION_KEY is supplied at run time by docker compose.
+COPY keys/jwks.json ./keys/jwks.json
+
+# Least privilege (CWE-250): the official image's unprivileged `node` user (uid 1000).
+USER node
 
 EXPOSE 3000
 CMD ["node", "dist/server.js"]

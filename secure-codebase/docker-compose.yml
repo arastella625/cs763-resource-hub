@@ -1,10 +1,14 @@
 # Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 # Tool: Claude Code (claude-opus-5-5)
-# Prompt Summary: PA2 functional baseline — PostgreSQL, one-shot migrate + seed job, and the app
-# AI Contribution: ~100% (generated)
+# Prompt Summary: PA3 hardening — PostgreSQL, one-shot migrate + seed job, and the app; auth/crypto settings
+#                 are required from the (git-ignored) .env and the app runs unprivileged
+# AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 # Human Modifications: none yet
-# Verification: pending human review
+# Human Verification Trail: [placeholder: reviewer / date / what was checked]
 # Confidence: pending
+#
+# Secrets: TOKEN_ENCRYPTION_KEY and POSTGRES_PASSWORD come from .env (never committed; see
+# .env.example). Compose refuses to start if a required value is unset.
 
 services:
   db:
@@ -35,6 +39,8 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      # The seed stores mock license keys / voucher codes encrypted, so it needs the key.
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?set TOKEN_ENCRYPTION_KEY in .env (openssl rand -base64 32)}
     command: ["sh", "-c", "npx prisma migrate deploy && npx prisma db seed"]
     depends_on:
       db:
@@ -48,6 +54,15 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       PORT: 3000
+      JWT_ISSUER: ${JWT_ISSUER:?set JWT_ISSUER in .env}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:?set JWT_AUDIENCE in .env}
+      JWT_ALGORITHMS: ${JWT_ALGORITHMS:?set JWT_ALGORITHMS in .env}
+      # Path inside the image (the public JWKS is baked in by the Dockerfile).
+      JWKS_PATH: keys/jwks.json
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?set TOKEN_ENCRYPTION_KEY in .env (openssl rand -base64 32)}
+    # Defence in depth on top of the image's non-root USER.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "${PORT:-3000}:3000"
     healthcheck:
