@@ -27,14 +27,14 @@ SECTION 1: REPOSITORIES
 
 | Field | Own repository | Peer repository |
 | :---- | :---- | :---- |
-| Repository URL (peer: your fork or copy) | https://github.com/arastella625/cs763-resource-hub | [your fork of alexastein/pp-artifact-indexer — create when running the peer track] |
+| Repository URL (peer: your fork or copy) | https://github.com/arastella625/cs763-resource-hub | fork pending — measured on a clone of alexastein/pp-artifact-indexer (branch pa3-peer); fork + push for the submission URL |
 | Peer name (owner of original repo) | n/a | Alexa Stein (alexastein/pp-artifact-indexer) |
 | Domain module | Domain 2: Resource Allocation & Help Desk Hub | Domain 1: Project Artifact & Repository Indexer |
-| Stack | Node.js / TypeScript / Express / Prisma / PostgreSQL | [confirm from the peer repo at run time] |
+| Stack | Node.js / TypeScript / Express / Prisma / PostgreSQL | Node.js / TypeScript / Express 5 / raw `pg` (SQL migrations) / PostgreSQL 16 |
 | Starting tag | pa2 (code baseline committed at 0d7220f) | pa2 (https://github.com/alexastein/pp-artifact-indexer/releases/tag/pa2) |
-| pa3-measured tag | 6f5e788 | [ ] |
-| Iterations used (max 2) | 1 | [ ] |
-| Builds in Docker at pa3-measured | Yes | [ ] |
+| pa3-measured tag | 6f5e788 | e7d5914 (tag pending) |
+| Iterations used (max 2) | 1 | 2 |
+| Builds in Docker at pa3-measured | Yes | Yes |
 | Scan tool(s) used | Semgrep 1.183.0, Trivy 0.76.1 (SonarQube deferred to a push) | Semgrep |
 
 ================================================================================
@@ -73,7 +73,18 @@ threats targeted through the service-context section. Do not use the peer's secu
 
 | CWE or threat | Resolved in | New issues introduced | Fix tag |
 | :---- | :---- | :---- | :---- |
-| [fill after the peer measured run] | [ ] | [ ] | [ ] |
+| CWE-117 / CWE-134: log format-string, `src/storage.ts:55` (Semgrep baseline) | Iteration 1 | None | pa3-measured |
+| CWE-79: stored XSS on manuscript download (`direct-response-write`; Semgrep iteration 1) | Iteration 2 | None (surfaced by iteration-1 code, fixed in iteration 2) | pa3-measured |
+| Missing authentication (no JWT on routes) — targeted via the unchanged §3.1-§3.2 | Iteration 1 | None | pa3-measured |
+| Missing row-level authorization on Project / artifacts — targeted via §3.4.b | Iteration 1 | None | pa3-measured |
+| Cleartext manuscript files at rest (CWE-312) — targeted via §3.2.C + §3.4.b | Iteration 1 | None | pa3-measured |
+
+Semgrep (same CI rulesets, in Docker): baseline 2 -> iteration 2 = 0. The first two rows are the
+Semgrep-detected findings; the authentication / authorization / encryption rows are architectural
+(targeted through the unchanged §3.1-§3.3 and the Domain 1 §3.4.b, not SAST-detected) and verified by
+the peer's 112-test suite. Builds under docker compose and runs as non-root. Two documented Semgrep
+suppressions: a reviewed `nosemgrep` on the fixed download line, and the harness `keys/private.pem` in
+`.semgrepignore` (a git- and docker-ignored test key). pa3-measured end commit: e7d5914 (tag pending).
 
 ================================================================================
 

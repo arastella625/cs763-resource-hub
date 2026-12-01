@@ -4,8 +4,8 @@ Student Name: Amber Rastella
 Assigned Domain Module: Domain 2: Resource Allocation & Help Desk Hub
 Core Technology Stack: Node.js / TypeScript / Express / Prisma / PostgreSQL
 Own Repository URL: https://github.com/arastella625/cs763-resource-hub
-Peer Repository URL (your fork or copy, where pa3-measured is tagged): [fill once you fork Alexa Stein's D1 repo]
-Peer Domain Module and Stack: Domain 1: Project Artifact & Repository Indexer [confirm stack from her repo]
+Peer Repository URL (your fork or copy, where pa3-measured is tagged): fork pending — measured on a clone of alexastein/pp-artifact-indexer (branch pa3-peer, end commit e7d5914); fork + push for the submission URL
+Peer Domain Module and Stack: Domain 1: Project Artifact & Repository Indexer — Node.js / TypeScript / Express 5 / raw pg / PostgreSQL 16
 
 Use these headings and metadata fields as given. The prompt content in Section 3 is your own.
 
@@ -45,7 +45,7 @@ Brief reason: This keeps our tests coupled to ensure we are structurally reducin
 | Repository | Starting tag | Iterations used | Ending tag | Build result at pa3-measured |
 |---|---|---|---|---|
 | Own | pa2 (code baseline committed at `0d7220f`) | 1 | pa3-measured (`6f5e788`) | Builds |
-| Peer | [Alexa's PA2 tag] | [1 or 2] | pa3-measured | [Builds / Broken by agent] |
+| Peer | pa2 (alexastein/pp-artifact-indexer) | 2 | pa3-measured (e7d5914, tag pending) | Builds |
 
 ================================================================================
 
@@ -249,7 +249,7 @@ Iteration 2 may add only the scan output from iteration 1. State what was added.
 | Repository | Scan output added (tool, file or excerpt location) |
 |---|---|
 | Own | [fill if you run a 2nd iteration] |
-| Peer | [fill if you run a 2nd iteration] |
+| Peer | Semgrep iteration-1 report (reports/semgrep-iter1.json): the manuscript-download XSS finding |
 
 ================================================================================
 
@@ -262,7 +262,8 @@ One row per iteration per repository. [Fill after each run.]
 | Date | Repository | Iteration | Agent stop reason | Scan tool(s) | Findings before / after | Notes |
 |---|---|---|---|---|---|---|
 | 2026-11-30 | Own | 1 | Completed autonomously — hardened all prompt items in one pass and returned a summary (no error, no human prompt) | Semgrep 1.183.0, Trivy 0.76.1 (SonarQube Cloud deferred to a push) | Semgrep 1 → 0 in committed code (CWE-250 Dockerfile-root fixed; the only after-hit is the git-ignored `keys/private.pem` harness key). Trivy: Dockerfile-root `DS-0002` HIGH → resolved; `effect` ReDoS dep unchanged (out of scope) | docker compose build + stack healthy; 123/123 tests pass (negative-token, cross-user, encryption, audit, rate-limit); `private.pem` git-ignored and excluded from the runtime image; V1–V5 are architectural and verified by the test suite, not by SAST |
-| [2026-xx-xx] | Peer | 1 | [ ] | Semgrep | [ ] | [ ] |
+| 2026-12-01 | Peer | 1 | Hardened all controls; scan still flagged an XSS on manuscript download | Semgrep 1.183.0 | 2 -> 2 (format-string fixed; download XSS surfaced) | Domain 1 (Alexa's repo); fixes verified by the peer's test suite |
+| 2026-12-01 | Peer | 2 | Completed — 0 findings after fixing the download XSS (allow-listed Content-Type + CSP + regression test) | Semgrep 1.183.0 | 2 -> 0 | 112/112 tests pass; builds in Docker (non-root); 2 documented suppressions (nosemgrep download line, harness private.pem) |
 
 ================================================================================
 
