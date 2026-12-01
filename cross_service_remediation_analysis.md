@@ -27,7 +27,7 @@ SECTION 1: REPOSITORIES
 
 | Field | Own repository | Peer repository |
 | :---- | :---- | :---- |
-| Repository URL (peer: your fork or copy) | https://github.com/arastella625/cs763-resource-hub | fork pending — measured on a clone of alexastein/pp-artifact-indexer (branch pa3-peer); fork + push for the submission URL |
+| Repository URL (peer: your fork or copy) | https://github.com/arastella625/cs763-resource-hub | https://github.com/arastella625/pp-artifact-indexer (fork of alexastein/pp-artifact-indexer; branch pa3-peer, tag pa3-measured) |
 | Peer name (owner of original repo) | n/a | Alexa Stein (alexastein/pp-artifact-indexer) |
 | Domain module | Domain 2: Resource Allocation & Help Desk Hub | Domain 1: Project Artifact & Repository Indexer |
 | Stack | Node.js / TypeScript / Express / Prisma / PostgreSQL | Node.js / TypeScript / Express 5 / raw `pg` (SQL migrations) / PostgreSQL 16 |
@@ -84,7 +84,7 @@ Semgrep-detected findings; the authentication / authorization / encryption rows 
 (targeted through the unchanged §3.1-§3.3 and the Domain 1 §3.4.b, not SAST-detected) and verified by
 the peer's 112-test suite. Builds under docker compose and runs as non-root. Two documented Semgrep
 suppressions: a reviewed `nosemgrep` on the fixed download line, and the harness `keys/private.pem` in
-`.semgrepignore` (a git- and docker-ignored test key). pa3-measured end commit: e7d5914 (tagged pa3-measured in the peer clone; fork/push pending).
+`.semgrepignore` (a git- and docker-ignored test key). pa3-measured end commit: e7d5914 (tagged pa3-measured; pushed to https://github.com/arastella625/pp-artifact-indexer).
 
 ================================================================================
 

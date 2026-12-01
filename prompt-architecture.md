@@ -4,7 +4,7 @@ Student Name: Amber Rastella
 Assigned Domain Module: Domain 2: Resource Allocation & Help Desk Hub
 Core Technology Stack: Node.js / TypeScript / Express / Prisma / PostgreSQL
 Own Repository URL: https://github.com/arastella625/cs763-resource-hub
-Peer Repository URL (your fork or copy, where pa3-measured is tagged): fork pending — measured on a clone of alexastein/pp-artifact-indexer (branch pa3-peer, end commit e7d5914); fork + push for the submission URL
+Peer Repository URL (your fork or copy, where pa3-measured is tagged): https://github.com/arastella625/pp-artifact-indexer (branch pa3-peer, tag pa3-measured @ e7d5914)
 Peer Domain Module and Stack: Domain 1: Project Artifact & Repository Indexer — Node.js / TypeScript / Express 5 / raw pg / PostgreSQL 16
 
 Use these headings and metadata fields as given. The prompt content in Section 3 is your own.
