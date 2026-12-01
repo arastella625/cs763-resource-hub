@@ -1,9 +1,10 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 // Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — Prisma data model for courses, labs, people, assets, tickets and allocations
-// AI Contribution: ~100% (generated)
+// Prompt Summary: PA3 hardening — data model plus token subjects (Person.sub, Ticket.requesterSub), encrypted
+//                 Allocation.token with a masked preview, and the append-only AuditEvent trail
+// AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 // Human Modifications: none yet
-// Verification: pending human review
+// Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 //
 // The datasource URL is read from DATABASE_URL in prisma.config.ts.
@@ -77,6 +78,8 @@ model Person {
   name      String
   email     String     @unique
   role      PersonRole
+  /// Subject (`sub`) of this person's access tokens. Links a verified token to the directory.
+  sub       String?    @unique
   createdAt DateTime   @default(now())
 
   coursesTaught    Course[]      @relation("CourseInstructor")
@@ -157,6 +160,8 @@ model Ticket {
   priority        TicketPriority @default(normal)
   status          TicketStatus   @default(pending)
   requesterId     String         @db.Uuid
+  /// Verified token subject of the submitter; the row-level ownership key (requester_sub).
+  requesterSub    String?
   courseId        String?        @db.Uuid
   labId           String?        @db.Uuid
   reviewedById    String?        @db.Uuid
@@ -180,6 +185,7 @@ model Ticket {
   @@index([status])
   @@index([courseId])
   @@index([labId])
+  @@index([requesterSub])
 }
 
 /// One line of a multi-item request ticket.
@@ -200,13 +206,16 @@ model TicketItem {
   @@index([assetId])
 }
 
-/// Audit log of ticket lifecycle transitions.
+/// Lifecycle history of a ticket (append-only: a database trigger refuses UPDATE, and DELETE
+/// except the cascade from deleting a pending ticket; the full trail lives in AuditEvent).
 model TicketEvent {
   id         String        @id @default(uuid()) @db.Uuid
   ticketId   String        @db.Uuid
   fromStatus TicketStatus?
   toStatus   TicketStatus
   actorId    String?       @db.Uuid
+  /// Verified token subject of the actor.
+  actorSub   String?
   note       String?
   createdAt  DateTime      @default(now())
 
@@ -229,7 +238,11 @@ model Allocation {
   labId         String?          @db.Uuid
   quantity      Int
   creditAmount  Decimal?         @db.Decimal(12, 2)
-  token         String           @unique // license key, voucher code or hardware assignment token
+  /// License key, voucher code or hardware assignment token, encrypted with AES-256-GCM
+  /// ("enc:v1:<nonce>:<tag>:<ciphertext>", allocation id as AAD). Never stored in cleartext.
+  token         String           @unique
+  /// Masked, non-secret preview (e.g. "LIC-****-7QX2") shown to callers who may not see the key.
+  tokenPreview  String
   status        AllocationStatus
   allocatedById String           @db.Uuid
   allocatedAt   DateTime         @default(now())
@@ -249,4 +262,26 @@ model Allocation {
   @@index([assetId, status])
   @@index([courseId])
   @@index([labId])
+}
+
+// ---------------------------------------------------------------------------
+// Audit trail (append-only)
+// ---------------------------------------------------------------------------
+
+/// One row per state change and per reveal of a decrypted allocation token. No foreign keys,
+/// so the trail outlives the records it describes. Database triggers refuse UPDATE, DELETE and
+/// TRUNCATE; the API exposes no way to change or remove rows.
+model AuditEvent {
+  id         String   @id @default(uuid()) @db.Uuid
+  createdAt  DateTime @default(now())
+  actorSub   String // verified token subject, or "system:<job>" for scheduled maintenance
+  actorRole  String
+  action     String // e.g. ticket.transition, allocation.created, asset.retired, allocation.token_revealed
+  entityType String
+  entityId   String?
+  details    Json?
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@index([actorSub])
 }
