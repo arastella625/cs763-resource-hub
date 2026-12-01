@@ -94,15 +94,15 @@ SECTION 4: COMPARATIVE ANALYSIS
 
 4.1 Effectiveness: Own vs. Peer
 
-[STUDENT ANALYSIS TEXT HERE]
+My repo only needed one iteration and Alexa's needed two because she had an attack surface that did not exist in mine. My repo's sensitive data is a database field, so encrypt-on-write was an easy win. Alexa's service serves user-uploaded files, and that risk only showed up once the first iteration had run, so it took a second pass to fix.
 
 4.2 Agent Behavior
 
-[STUDENT ANALYSIS TEXT HERE]
+I am always happy to see the AI pick up a branch it can keep going on. It caught the XSS that does not exist in my service and went out of its way to fix it without stopping to prompt me. That is what we want, but I also know how complex it is to follow through on that kind of in-depth train of thought.
 
 4.3 Prompt Architecture Lessons
 
-[STUDENT ANALYSIS TEXT HERE]
+The main thing I would change is in Section 3.2 of the prompt architecture. It said to encrypt before writing to the database, which forced the agent to infer what I meant, because Alexa's service does not store the sensitive data that way. A better, more general way to phrase that would help it transfer across services.
 
 ================================================================================
 
@@ -110,4 +110,4 @@ SECTION 5: LIMITATIONS NOTE ON PEER TRIAGE QUALITY
 
 ================================================================================
 
-[STUDENT LIMITATIONS TEXT HERE]
+I only have medium confidence in the peer result. It was Semgrep only (my own repo got SonarQube and Trivy too), on Alexa's code that I did not read line by line. Semgrep catches code-pattern bugs, but it cannot see whether the auth and authorization are actually in place, which is the part that matters most, so a clean scan does not prove those are right. Nothing suspicious came up, but that is why I keep it at medium and not higher.
