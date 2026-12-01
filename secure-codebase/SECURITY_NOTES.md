@@ -99,4 +99,4 @@ deny-by-default CORS, unhandled-rejection handling, secrets only from the enviro
 
 | Finding | Disposition | Action |
 |---|---|---|
-| `javascript.node-crypto.security.gcm-no-tag-length` at `src/lib/crypto.ts` (`createDecipheriv`) | True positive, introduced by the iteration 1 field encryption code | Pass `{ authTagLength: 16 }` to `createDecipheriv` and `createCipheriv` so a shortened tag is rejected. Test: `tests/security/encryption.test.ts` ("shortened to 12 bytes"). No suppression added. |
+| `javascript.node-crypto.security.gcm-no-tag-length` at `src/lib/crypto.ts` (`createDecipheriv`) | True positive, introduced by the iteration 1 field encryption code | Pass `{ authTagLength: 16 }` to `createDecipheriv` and `createCipheriv` so a shortened tag is rejected. Verification: the scanner rule no longer fires. `decryptField` already sliced exactly 16 tag bytes, so the original code was not exploitable and no behavioural test can fail without the change; `tests/security/encryption.test.ts` ("shortened to 12 bytes") is kept as regression coverage. No suppression added. |
