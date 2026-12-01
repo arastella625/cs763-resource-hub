@@ -133,7 +133,8 @@ describe('Allocation.token at rest and on every output path', () => {
     const moved = await raw(a.id);
     try {
       await prisma.$executeRaw`UPDATE "Allocation" SET "token" = ${moved} WHERE "id" = ${b.id}::uuid`;
-      const res = await api(app, t.admin).get(ALLOCATIONS).query({ courseId: fx.course.id });
+      // status=all: the returned laptop allocation is part of the listing whichever record was swapped
+      const res = await api(app, t.admin).get(ALLOCATIONS).query({ courseId: fx.course.id, status: 'all' });
       expect(res.status).toBe(500);
       expect(JSON.stringify(res.body)).not.toMatch(/(LIC|VCH|HW)-/);
       expect(res.body).toEqual({ error: { message: 'Internal server error' } });

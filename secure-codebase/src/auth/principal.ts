@@ -12,11 +12,9 @@ export type Role = (typeof ROLES)[number];
 /** The verified caller. It is built only from a verified token, never from body, query or headers. */
 export type Principal = { readonly sub: string; readonly roles: readonly Role[] };
 
-declare global {
-  // Global augmentation is the documented way to add a typed field to Express's Request.
-  namespace Express {
-    interface Request {
-      principal?: Principal;
-    }
+// Module augmentation is the documented way to add a typed field to Express's Request.
+declare module 'express-serve-static-core' {
+  interface Request {
+    principal?: Principal;
   }
 }

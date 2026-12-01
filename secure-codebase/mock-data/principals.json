@@ -1,0 +1,8 @@
+[
+  { "sub": "11111111-0000-4000-8000-000000000001", "name": "Dr. Elena Park (CS763 instructor)", "roles": ["faculty_instructor"] },
+  { "sub": "11111111-0000-4000-8000-000000000002", "name": "Prof. Marcus Hale (CS777, EC544 instructor)", "roles": ["faculty_instructor"] },
+  { "sub": "11111111-0000-4000-8000-000000000004", "name": "Dr. Priya Raman (Secure Systems Lab advisor)", "roles": ["faculty_instructor"] },
+  { "sub": "11111111-0000-4000-8000-000000000007", "name": "Jordan Blake (IT director)", "roles": ["admin"] },
+  { "sub": "11111111-0000-4000-8000-000000000008", "name": "Samira Khan (administrator)", "roles": ["admin"] },
+  { "sub": "99999999-0000-4000-8000-000000000001", "name": "Sample student (no ticket access)", "roles": ["student"] }
+]
