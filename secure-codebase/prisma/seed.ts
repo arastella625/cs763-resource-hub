@@ -1,14 +1,16 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 // Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — idempotent seed that loads mock-data/*.json into the database
-// AI Contribution: ~100% (generated)
+// Prompt Summary: PA3 hardening — idempotent seed that loads mock-data/*.json; links people to token subjects,
+//                 stores allocation tokens only encrypted, and encrypts any legacy cleartext tokens
+// AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 // Human Modifications: none yet
-// Verification: pending human review
+// Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 //
 // Run with `npx prisma db seed` (or `npm run db:seed`). Records are created only when their
 // id does not exist yet, so re-running never duplicates data or resets live inventory.
 // Ticket dates are stored as offsets ("daysAgo") and resolved against the time of seeding.
+// Needs TOKEN_ENCRYPTION_KEY: the mock license keys / voucher codes are encrypted before insert.
 
 import { readFileSync } from 'node:fs';
 import { Prisma } from '../src/generated/prisma/client.js';
@@ -20,10 +22,12 @@ import {
   TicketStatus,
 } from '../src/generated/prisma/enums.js';
 import { kindOf } from '../src/lib/assetKinds.js';
+import { encryptToken, initFieldEncryption, maskToken } from '../src/lib/fieldCrypto.js';
 import { prisma } from '../src/lib/prisma.js';
 import { refreshAssetStatuses } from '../src/repositories/assetRepository.js';
+import { encryptLegacyTokens } from '../src/services/legacyTokens.js';
 
-type PersonSeed = { id: string; name: string; email: string; role: PersonRole };
+type PersonSeed = { id: string; name: string; email: string; role: PersonRole; sub: string };
 type CourseSeed = { id: string; code: string; title: string; section: string; term: string; department: string; instructorId: string };
 type LabSeed = { id: string; name: string; department: string; facultyAdvisorId: string };
 type AssetSeed = {
@@ -68,17 +72,24 @@ const daysAgo = (n: number, now: Date) => new Date(now.getTime() - n * DAY_MS);
 const money = (n: number | undefined) => (n === undefined ? null : new Prisma.Decimal(n.toFixed(2)));
 
 async function seed() {
+  initFieldEncryption(); // fails before touching the database if the key is missing or invalid
   const people = load<PersonSeed[]>('people.json');
   const courses = load<CourseSeed[]>('courses.json');
   const labs = load<LabSeed[]>('labs.json');
   const assets = load<AssetSeed[]>('assets.json');
   const tickets = load<TicketSeed[]>('tickets.json');
   const now = new Date();
-  const counts = { people: 0, courses: 0, labs: 0, assets: 0, tickets: 0, allocations: 0 };
+  const counts = { people: 0, courses: 0, labs: 0, assets: 0, tickets: 0, allocations: 0, legacyTokensEncrypted: 0 };
+  const subOf = new Map(people.map((p) => [p.id, p.sub]));
 
   await prisma.$transaction(async (tx) => {
     for (const p of people) {
-      if (await tx.person.findUnique({ where: { id: p.id } })) continue;
+      const existing = await tx.person.findUnique({ where: { id: p.id } });
+      if (existing) {
+        // Databases seeded before PA3: link the person to their token subject once.
+        if (existing.sub === null) await tx.person.update({ where: { id: p.id }, data: { sub: p.sub } });
+        continue;
+      }
       await tx.person.create({ data: p });
       counts.people++;
     }
@@ -124,6 +135,7 @@ async function seed() {
           priority: t.priority,
           status: t.status,
           requesterId: t.requesterId,
+          requesterSub: subOf.get(t.requesterId) ?? null,
           courseId: t.courseId ?? null,
           labId: t.labId ?? null,
           reviewedById: t.review?.byId ?? null,
@@ -147,21 +159,22 @@ async function seed() {
       });
 
       // Event log mirroring the lifecycle the ticket went through.
+      const actor = (id: string) => ({ actorId: id, actorSub: subOf.get(id) ?? null });
       const events: Prisma.TicketEventCreateManyInput[] = [
-        { ticketId: t.id, fromStatus: null, toStatus: TicketStatus.pending, actorId: t.requesterId, note: 'submitted', createdAt: daysAgo(t.createdDaysAgo, now) },
+        { ticketId: t.id, fromStatus: null, toStatus: TicketStatus.pending, ...actor(t.requesterId), note: 'submitted', createdAt: daysAgo(t.createdDaysAgo, now) },
       ];
       let from: TicketStatus = TicketStatus.pending;
       if (t.review) {
         const to = rejected ? TicketStatus.rejected : TicketStatus.approved;
-        events.push({ ticketId: t.id, fromStatus: from, toStatus: to, actorId: t.review.byId, note: t.review.rejectionReason ?? t.review.note ?? null, createdAt: daysAgo(t.review.daysAgo, now) });
+        events.push({ ticketId: t.id, fromStatus: from, toStatus: to, ...actor(t.review.byId), note: t.review.rejectionReason ?? t.review.note ?? null, createdAt: daysAgo(t.review.daysAgo, now) });
         from = to;
       }
       if (t.allocation) {
-        events.push({ ticketId: t.id, fromStatus: from, toStatus: TicketStatus.allocated, actorId: t.allocation.byId, note: t.allocation.note ?? null, createdAt: daysAgo(t.allocation.daysAgo, now) });
+        events.push({ ticketId: t.id, fromStatus: from, toStatus: TicketStatus.allocated, ...actor(t.allocation.byId), note: t.allocation.note ?? null, createdAt: daysAgo(t.allocation.daysAgo, now) });
         from = TicketStatus.allocated;
       }
       if (t.closed) {
-        events.push({ ticketId: t.id, fromStatus: from, toStatus: TicketStatus.closed, actorId: t.closed.byId, note: t.closed.note ?? null, createdAt: daysAgo(t.closed.daysAgo, now) });
+        events.push({ ticketId: t.id, fromStatus: from, toStatus: TicketStatus.closed, ...actor(t.closed.byId), note: t.closed.note ?? null, createdAt: daysAgo(t.closed.daysAgo, now) });
       }
       await tx.ticketEvent.createMany({ data: events });
 
@@ -191,7 +204,8 @@ async function seed() {
               labId: t.labId ?? null,
               quantity: item.quantity,
               creditAmount: kind === 'voucher' ? money(item.creditAmount) : null,
-              token: item.allocation.token,
+              token: encryptToken(item.allocation.token, item.allocation.id),
+              tokenPreview: maskToken(item.allocation.token),
               status,
               allocatedById: t.allocation.byId,
               allocatedAt,
@@ -213,8 +227,16 @@ async function seed() {
       counts.tickets++;
     }
 
+    // Tickets seeded before PA3 get their requester's token subject (row-level ownership key).
+    await tx.$executeRaw`
+      UPDATE "Ticket" t SET "requesterSub" = p."sub"
+      FROM "Person" p
+      WHERE t."requesterId" = p."id" AND t."requesterSub" IS NULL AND p."sub" IS NOT NULL`;
+
     await refreshAssetStatuses(tx);
   }, { timeout: 60_000 });
+
+  counts.legacyTokensEncrypted = await encryptLegacyTokens();
 
   console.log(`Seed complete: ${JSON.stringify(counts)} new records`);
 }
