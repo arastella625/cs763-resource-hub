@@ -211,8 +211,10 @@ describe('PUT /api/v1/assets/tickets/:ticket_id', () => {
     // Approved tickets can no longer be edited, and PUT cannot allocate.
     expect((await admin.put(url).send({ title: 'too late' })).status).toBe(409);
     expect((await admin.put(url).send({ status: 'allocated' })).status).toBe(409);
-    // Once reviewed, the ticket is no longer the requester's to read or edit.
-    expect((await instructor.get(url)).status).toBe(404);
+    // Relaxed (Domain 2 spec): the requester may still READ their reviewed ticket, but no longer edit it.
+    const reviewedRead = await instructor.get(url);
+    expect(reviewedRead.status).toBe(200);
+    expect(reviewedRead.body.status).toBe('approved');
     expect((await instructor.put(url).send({ title: 'too late' })).status).toBe(404);
   });
 

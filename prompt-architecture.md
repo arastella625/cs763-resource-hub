@@ -44,7 +44,7 @@ Brief reason: This keeps our tests coupled to ensure we are structurally reducin
 
 | Repository | Starting tag | Iterations used | Ending tag | Build result at pa3-measured |
 |---|---|---|---|---|
-| Own | pa2 | [1 or 2 — fill after the run] | pa3-measured | [Builds / Broken by agent] |
+| Own | pa2 (code baseline committed at `0d7220f`) | 1 | pa3-measured (`6f5e788`) | Builds |
 | Peer | [Alexa's PA2 tag] | [1 or 2] | pa3-measured | [Builds / Broken by agent] |
 
 ================================================================================
@@ -248,7 +248,7 @@ One row per iteration per repository. [Fill after each run.]
 
 | Date | Repository | Iteration | Agent stop reason | Scan tool(s) | Findings before / after | Notes |
 |---|---|---|---|---|---|---|
-| [2026-xx-xx] | Own | 1 | [ ] | Semgrep, SonarQube, Trivy | [ ] | [ ] |
+| 2026-11-30 | Own | 1 | Completed autonomously — hardened all prompt items in one pass and returned a summary (no error, no human prompt) | Semgrep 1.183.0, Trivy 0.76.1 (SonarQube Cloud deferred to a push) | Semgrep 1 → 0 in committed code (CWE-250 Dockerfile-root fixed; the only after-hit is the git-ignored `keys/private.pem` harness key). Trivy: Dockerfile-root `DS-0002` HIGH → resolved; `effect` ReDoS dep unchanged (out of scope) | docker compose build + stack healthy; 123/123 tests pass (negative-token, cross-user, encryption, audit, rate-limit); `private.pem` git-ignored and excluded from the runtime image; V1–V5 are architectural and verified by the test suite, not by SAST |
 | [2026-xx-xx] | Peer | 1 | [ ] | Semgrep | [ ] | [ ] |
 
 ================================================================================
@@ -261,4 +261,4 @@ Summarize changes made after the pa3-measured tag and how they were made. [Fill 
 
 | Commit tag | Change | Reason |
 |---|---|---|
-| [HUMAN: / HYBRID: / AI:] | [ ] | [ ] |
+| HYBRID: | Split ticket read from write authorization — `getTicket`/`readableTicketsWhere` now let a `faculty_instructor` read and list their own tickets in any state (new `canReadTicket` / `assertTicketReadable` in `access.ts`); `canAccessTicket` (update/delete) still requires `pending`. `tickets.test.ts` updated: requester reads a reviewed ticket → 200, edit → 404. | §3.4.a's prompt wording applied "only while pending" to reads, but the Domain 2 master spec scopes that to update/delete only. Made after the `pa3-measured` tag, so the measured run is unchanged. |

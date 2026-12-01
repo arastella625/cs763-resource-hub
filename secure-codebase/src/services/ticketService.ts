@@ -3,7 +3,8 @@
 // Prompt Summary: PA3 hardening — help desk ticket pipeline with token identity, role rules, row-level checks on
 //                 every single-ticket read/update/delete, caller-scoped listing and audit records
 // AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
-// Human Modifications: none yet
+// Human Modifications: 2026-11-30 (HYBRID) — getTicket now uses the read-only row-level rule so a faculty
+//                 requester can read their own ticket in any state; update/delete unchanged (pending-only).
 // Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 
@@ -17,7 +18,7 @@ import type { AuthContext } from '../middleware/authenticate.js';
 import { type Db, refreshAssetStatuses } from '../repositories/assetRepository.js';
 import { buildTicketWhere, findTicketDetail, findTickets, recordEvent } from '../repositories/ticketRepository.js';
 import type { CreateTicketInput, TicketItemInput, TicketQuery, UpdateTicketInput } from '../validation/schemas.js';
-import { assertTicketAccess, callerPerson, isAdmin, readableTicketsWhere, requireRole } from './access.js';
+import { assertTicketAccess, assertTicketReadable, callerPerson, isAdmin, readableTicketsWhere, requireRole } from './access.js';
 import { audit, auditTokenReveals } from './audit.js';
 import { revealedAllocationIds, serializeTicketDetail, serializeTicketSummary, ticketMetrics } from './serializers.js';
 
@@ -42,6 +43,11 @@ async function loadTicket(id: string, db: Db = prisma) {
 /** Loads a ticket and applies the row-level rule: 404 if missing or not accessible to the caller. */
 async function loadAccessibleTicket(ctx: AuthContext, id: string) {
   return assertTicketAccess(ctx, await findTicketDetail(id), id);
+}
+
+/** Loads a ticket for READ: 404 if missing or not readable; the requester may read in any state. */
+async function loadReadableTicket(ctx: AuthContext, id: string) {
+  return assertTicketReadable(ctx, await findTicketDetail(id), id);
 }
 
 /** Serializes for the caller and records any decrypted-token reveal in the audit trail. */
@@ -149,7 +155,7 @@ export async function createTicket(ctx: AuthContext, input: CreateTicketInput) {
 /** GET /tickets/:id — read-only (no sweep, no transaction); row-level check first. */
 export async function getTicket(ctx: AuthContext, id: string) {
   requireRole(ctx, ['admin', 'faculty_instructor'], 'Reading tickets');
-  await loadAccessibleTicket(ctx, id);
+  await loadReadableTicket(ctx, id);
   return respondWithTicket(ctx, id);
 }
 

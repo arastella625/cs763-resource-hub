@@ -3,7 +3,8 @@
 // Prompt Summary: PA3 hardening — role rules and row-level authorization (CWE-862) for tickets, allocations and
 //                 the decrypted license-key field; resolves the verified caller to the local directory
 // AI Contribution: ~100% (generated)
-// Human Modifications: none yet
+// Human Modifications: 2026-11-30 (HYBRID) — split ticket read from write: faculty may read their own
+//                 ticket in any state; update/delete stay pending-only (Domain 2 spec). See prompt-architecture.md Section 5.
 // Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 
@@ -35,16 +36,22 @@ export function requireRole(ctx: AuthContext, roles: Role[], action: string) {
 /**
  * Rows of the ticket table the caller may read:
  *  - admin: every ticket
- *  - faculty_instructor: tickets they submitted (requesterSub = token sub), only while pending
+ *  - faculty_instructor: tickets they submitted (requesterSub = token sub), in any state
  *  - student: none
  */
 export function readableTicketsWhere(ctx: AuthContext): Prisma.TicketWhereInput {
   if (isAdmin(ctx)) return {};
-  if (ctx.role === 'faculty_instructor') return { requesterSub: ctx.sub, status: TicketStatus.pending };
+  if (ctx.role === 'faculty_instructor') return { requesterSub: ctx.sub };
   return { id: { in: [] } };
 }
 
-/** Row-level check for read, update and delete of a single ticket (same rule as the listing). */
+/** Row-level check for READING a single ticket: the requester may read their own ticket in any state. */
+export function canReadTicket(ctx: AuthContext, ticket: { requesterSub: string | null }) {
+  if (isAdmin(ctx)) return true;
+  return ctx.role === 'faculty_instructor' && ticket.requesterSub !== null && ticket.requesterSub === ctx.sub;
+}
+
+/** Row-level check for UPDATE and DELETE of a single ticket: the requester may act only while pending. */
 export function canAccessTicket(ctx: AuthContext, ticket: { requesterSub: string | null; status: TicketStatus }) {
   if (isAdmin(ctx)) return true;
   return (
@@ -62,6 +69,16 @@ export function assertTicketAccess<T extends { requesterSub: string | null; stat
   ticketId: string,
 ): T {
   if (!ticket || !canAccessTicket(ctx, ticket)) throw notFound(`ticket ${ticketId} not found or not accessible to ${ctx.sub}`);
+  return ticket;
+}
+
+/** Throws 404 when the ticket is missing or the caller may not READ it (read allows any state). */
+export function assertTicketReadable<T extends { requesterSub: string | null }>(
+  ctx: AuthContext,
+  ticket: T | null,
+  ticketId: string,
+): T {
+  if (!ticket || !canReadTicket(ctx, ticket)) throw notFound(`ticket ${ticketId} not found or not accessible to ${ctx.sub}`);
   return ticket;
 }
 
