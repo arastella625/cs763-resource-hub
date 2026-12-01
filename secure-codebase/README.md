@@ -1,43 +1,92 @@
-# Resource Allocation & Help Desk Hub: functional baseline (PA2)
+# Resource Allocation & Help Desk Hub: secure build (PA3)
 
 This backend service (Domain 2) distributes lab hardware, software license keys and cloud credit vouchers to courses and research labs. It also runs a help desk ticket pipeline and an allocation engine that operates separately from ticket review.
 
-**Stack:** Node 24, TypeScript, Express 5, Prisma 7 (with `@prisma/adapter-pg`), PostgreSQL 17, Zod, Vitest and Supertest, Docker.
+**Stack:** Node 24, TypeScript, Express 5, Prisma 7 (with `@prisma/adapter-pg`), PostgreSQL 17, Zod, jose (JWT), helmet, express-rate-limit, Vitest and Supertest, Docker.
 
-> **Generated baseline.** Claude Code generated this code from the PA2 prompt. Every source and test file starts with a provenance header (Stack / Tool / Prompt Summary / AI Contribution / …). JSON files (mock data, `package.json`, `tsconfig.json`) cannot hold comments. The same is true of `prisma/migrations/migration_lock.toml`, which Prisma generates and marks "do not edit". This build has **no authentication**: callers identify themselves with `actorId` / `requesterId` in the request body (see [Assumptions](#assumptions)).
+> **Secure rewrite of the PA2 baseline.** `secure-codebase/` is `functional-codebase/` plus: local JWT authentication on every route except the health check, row-level authorization, AES-256-GCM encryption of issued keys, an append-only audit log, rate limiting, strict validation and a non-root container. What changed and why is in [SECURITY_NOTES.md](SECURITY_NOTES.md). Every source and test file keeps its provenance header (Stack / Tool / Prompt Summary / AI Contribution / …); JSON files cannot hold comments.
 
 ---
 
-## Run
+## Running locally
 
-### With Docker (app, database and mock data)
+### 1. Keys and tokens (mock issuer, no identity provider)
+
+The service never calls an identity provider. It verifies tokens against a public key file it reads at startup. `mock_issuer.py` stands in for the issuer during development:
 
 ```bash
-cd functional-codebase
-cp .env.example .env            # placeholder values for local use
-docker compose up --build
-curl localhost:3000/api/v1/health   # {"status":"ok"}
+cd secure-codebase
+python3 -m venv .venv && . .venv/bin/activate
+pip install "PyJWT[crypto]"
+
+python mock_issuer.py keygen                       # writes keys/jwt_private.pem and keys/jwt_public.pem (git-ignored)
+python mock_issuer.py issue --sub 11111111-0000-4000-8000-000000000008 --roles admin          # prints a token
+python mock_issuer.py issue --sub 11111111-0000-4000-8000-000000000001 --roles faculty_instructor
+python mock_issuer.py issue --sub 99999999-0000-4000-8000-000000000001 --roles student
 ```
 
-Compose starts three services:
+`keygen --alg ES256` creates an EC P-256 key instead of RSA. `--ttl` sets the lifetime in seconds (default 3600). `sub` must be a person id from `mock-data/people.json` (see `mock-data/principals.json` for ready-made callers): a faculty member's `sub` is matched against `Course.instructorId` / `ResearchLab.facultyAdvisorId`, which the seed loads from `mock-data/courses.json` and `mock-data/labs.json`. The private key stays on your machine; only the public key is mounted into the container.
+
+### 2. Environment
+
+`cp .env.example .env`, then set:
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `DATABASE_URL` | yes | PostgreSQL connection string (compose overrides the host with `db`) |
+| `JWT_PUBLIC_KEY_PATH` **or** `JWT_JWKS_PATH` | one of them | PEM public key, or a JWKS file with RS256 / ES256 public keys. If a token has a `kid` it must match a configured key |
+| `JWT_ISSUER` | yes | Required `iss` value |
+| `JWT_AUDIENCE` | yes | Required `aud` value (string or array containing it) |
+| `FIELD_ENCRYPTION_KEY` | yes | Base64 of exactly 32 random bytes: `openssl rand -base64 32` |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | for compose | Database credentials (no defaults in compose) |
+| `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW_MS`, `STATEMENT_TIMEOUT_MS` | no | Defaults 300 requests / 60 s per caller, 10 s per statement |
+
+The process refuses to start if the key file, issuer, audience or encryption key is missing or invalid. `.env` is git-ignored and `.env.example` holds placeholders only (its `FIELD_ENCRYPTION_KEY` placeholder is deliberately not a valid key).
+
+### 3a. With Docker (app, database and mock data)
+
+```bash
+cd secure-codebase
+python mock_issuer.py keygen                                    # once
+cp .env.example .env
+sed -i.bak "s|^FIELD_ENCRYPTION_KEY=.*|FIELD_ENCRYPTION_KEY=$(openssl rand -base64 32)|" .env
+sed -i.bak "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(openssl rand -hex 16)|" .env
+docker compose up --build
+
+curl localhost:3000/api/v1/health                               # {"status":"ok"}  (no token needed)
+TOKEN=$(python mock_issuer.py issue --sub 11111111-0000-4000-8000-000000000008 --roles admin)
+curl -H "Authorization: Bearer $TOKEN" "localhost:3000/api/v1/assets?limit=2"
+```
 
 | Service | What it does |
 |---|---|
-| `db` | PostgreSQL 17, bound to `127.0.0.1:5432` |
-| `migrate` | One-shot job: `prisma migrate deploy && prisma db seed`, then exits |
-| `app` | The API on port `3000` (production-only runtime image) |
+| `db` | PostgreSQL 17, **no published port** |
+| `migrate` | One-shot job: `prisma migrate deploy && prisma db seed && tsx prisma/encrypt-legacy.ts`, then exits |
+| `app` | The API on port `3000`: non-root (`USER node`), read-only filesystem, all capabilities dropped, no npm in the image, `HEALTHCHECK` |
 
-The seed inserts only records whose id is not in the database yet. Restarting therefore never duplicates data or resets inventory. To start over from the original mock data, run `docker compose down -v && docker compose up --build`.
+The seed inserts only records whose id is not in the database yet (and stores issued keys encrypted). `encrypt-legacy.ts` converts any plaintext key left from the PA2 database, so nothing sensitive stays in plaintext. To start over: `docker compose down -v && docker compose up --build`.
 
-### Without Docker for the app
+### 3b. Without Docker for the app
 
 ```bash
-docker compose up -d db          # just the database
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db   # publishes the DB on 127.0.0.1:5432 for development only
 npm ci
-npx prisma migrate deploy        # create the schema
-npm run db:seed                  # load mock-data/
+npx prisma migrate deploy
+npm run db:seed
+npm run db:encrypt-legacy        # only needed for databases created by PA2
 npm run dev                      # tsx watch on :3000
 ```
+
+### Calling the API
+
+```bash
+B=http://localhost:3000/api/v1
+H="Authorization: Bearer $TOKEN"
+curl -H "$H" $B/assets
+curl -H "$H" -X POST $B/assets/tickets -H 'content-type: application/json' -d '{ ... }'
+```
+
+Without a valid token every route except `GET /api/v1/health` answers `401` with `WWW-Authenticate: Bearer error="invalid_token"`.
 
 ### Scripts
 
@@ -46,302 +95,177 @@ npm run dev                      # tsx watch on :3000
 | `npm run dev` | Run with reload (tsx) |
 | `npm run build` | Generate the Prisma client and compile to `dist/` |
 | `npm start` | Run the compiled app |
-| `npm test` | Vitest + Supertest integration tests (real database) |
+| `npm test` | Vitest + Supertest integration and security tests (real database) |
 | `npm run test:coverage` | Tests with V8 coverage (`coverage/lcov.info`) |
 | `npm run lint` / `npm run typecheck` | ESLint / `tsc --noEmit` |
-| `npm run db:migrate` | Create or apply a migration in development |
-| `npm run db:deploy` | Apply migrations |
+| `npm run db:migrate` / `db:deploy` | Create or apply migrations |
 | `npm run db:seed` | Load `mock-data/*.json` (idempotent) |
+| `npm run db:encrypt-legacy` | Encrypt plaintext `Allocation.token` rows (idempotent) |
 
 ## Test
 
 ```bash
-docker compose up -d db   # tests need a running PostgreSQL
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db   # tests need a running PostgreSQL
 npm test
 ```
 
-* The tests run against the real database in `DATABASE_URL`, which is taken from `.env` locally or from the environment in CI. A Vitest global setup runs `prisma migrate deploy` first.
-* Each test file creates its own people, course, lab and assets, tagged with a unique department name, and deletes them afterwards. The tests never rely on or change the seeded mock data, so `npm test` is safe to run against the compose database.
-* Test files run one after another (`fileParallelism: false`) because they share a database.
+* Tests run against the real database in `DATABASE_URL`. A Vitest global setup runs `prisma migrate deploy` first.
+* `tests/helpers/setupEnv.ts` generates an RSA key pair, a random `FIELD_ENCRYPTION_KEY`, issuer and audience at runtime for every test file. No key or token is committed.
+* Each test file creates its own people, course, lab and assets and deletes them afterwards; files run one after another (`fileParallelism: false`). The audit table is append-only, so test audit rows stay behind (they carry no secrets).
 * Suites:
-  * `tests/assets.test.ts`: asset CRUD and search
-  * `tests/tickets.test.ts`: ticket submission, listing, edits, review and deletion
-  * `tests/allocation-flow.test.ts`: the full `pending → approved → allocated → closed` flow, device returns, all-or-nothing allocation, the voucher credit floor, concurrent allocate commands and overdue tracking
-  * `tests/health.test.ts`: health check
+  * `tests/assets.test.ts`, `tests/tickets.test.ts`, `tests/allocation-flow.test.ts`, `tests/health.test.ts`: the PA2 functional tests, now sending bearer tokens
+  * `tests/security/jwt.test.ts`: token verification, algorithm allowlist, claim checks, deny by default, startup configuration
+  * `tests/security/authorization.test.ts`: row-level access, roles, identity from the token only, key visibility, no person data in responses
+  * `tests/security/encryption.test.ts`: AES-256-GCM format, AAD binding, tamper refusal, key loading, legacy re-encryption
+  * `tests/security/validation.test.ts`: allowlist validation of every write endpoint and query, ReDoS inputs, body limit
+  * `tests/security/audit.test.ts`, `platform.test.ts`, `errors.test.ts`: audit log, headers / CORS / rate limit / sweep contention / Dockerfile, generic errors
+
+---
+
+## JWT / Authorization Reference
+
+Line ranges refer to the committed code in this directory.
+
+| # | What | File and lines |
+|---|---|---|
+| 1 | Token verification and algorithm allowlist (`RS256`, `ES256` pinned; `none`, `HS*`, `PS*` refused; `jku`/`x5u`/`x5c`/`jwk` headers refused; keys only from configuration) | `src/auth/config.ts:13-15` (allowlist), `src/auth/config.ts:33-79` (key loading from PEM or JWKS, `kid`, startup validation), `src/auth/jwt.ts:13-18` (limits and forbidden headers), `src/auth/jwt.ts:29-68` (verifier) |
+| 2 | Claim validation (`exp` required, `nbf`, `iss`, `aud` string or array, 60 s skew, `sub`, `roles`) | `src/auth/jwt.ts:47-66` |
+| 3 | Auth middleware and its mount point (before every router, health check stays open, JSON parsing after authentication) | `src/auth/middleware.ts:21-40` (middleware, uniform 401), `src/app.ts:38-45` (mount order), `src/app.ts:48-50` (routers), `src/auth/principal.ts:1-20` (typed principal) |
+| 4 | Row-level authorization: central policy | `src/auth/policy.ts:22-72` (roles, `ticketReadScope`, `allocationReadScope`, associations, key visibility) |
+| 4 | Row-level authorization: queries (the predicate is part of the SQL) | `src/repositories/ticketRepository.ts:46-47` and `:84-86`; `src/repositories/allocationRepository.ts:27-28`; `src/repositories/assetRepository.ts:29-50` (catalog course/lab filter); `src/services/ticketService.ts:88-131` (create: association query, `requesterSub` from the token), `:158-176` (update checks), `:206` and `:228` (guarded updates), `:274-288` (delete); `src/services/allocationService.ts:34-35` (allocate, admin) and `:159-188` (list, group filter scope); `src/services/assetService.ts:106-107`, `:137-138`, `:201-202`, `:226-227` (admin-only writes and returns) |
+| 5 | Encryption and decryption, key loading | `src/lib/crypto.ts:17-32` (`FIELD_ENCRYPTION_KEY` loading), `src/lib/crypto.ts:35-58` (AES-256-GCM encrypt / decrypt, AAD), `src/services/allocationService.ts:78-89` (encrypt before store), `src/services/serializers.ts:89-127` (decrypt only for admin / requester), `src/lib/legacyTokens.ts:13-26` (re-encrypt legacy rows), `src/server.ts:18` (fail fast), `prisma/seed.ts:196` (seed) |
+| 6 | Validation schemas | `src/validation/schemas.ts:22-62` (building blocks, pagination caps), `:67-195` (every body, path and query schema); `src/app.ts:44` (64 kB body limit) |
+
+### Access rules
+
+| Caller | May |
+|---|---|
+| any authenticated caller | read and search the asset catalog (`GET /assets`, `GET /assets/{id}`) |
+| `faculty_instructor` | create tickets for the course they teach or the lab they advise (mock directory); read, edit and delete (while `pending`) only tickets they submitted; close their own reviewed ticket; see allocations of their courses and labs |
+| `admin` (administrator and IT director) | everything faculty can read; approve or reject tickets; run `/allocate`; create, update and delete assets; process returns; see all keys |
+| `student` | catalog only; sees no tickets or allocations |
+
+A record the caller may not read is `404`, identical to an unknown id. An authenticated caller without the role for an admin-only operation (asset writes, return, allocate, approve/reject) gets `403`. A readable ticket the caller may not modify (for example an admin editing someone else's pending ticket, or a requester approving their own) is `403`.
+
+Key values (`Allocation.token`: license keys, voucher codes, hardware tokens) are decrypted only for `admin` and the requester of the allocation's ticket; everyone else sees `"token": null`. The asset pool itself holds no key values in this data model.
 
 ---
 
 ## API
 
-Base path: `/api/v1`. Requests and responses are JSON. Errors have the form `{"error": {"message", "details?"}}`:
+Base path: `/api/v1`. Requests and responses are JSON. Errors have the form `{"error": {"message", "details?"}}` and never contain names, roles, ids or stack traces:
 
 | Status | Meaning |
 |---|---|
-| `400` | Validation error, malformed JSON or unknown field |
-| `403` | The actor's role is not allowed to do this |
-| `404` | Not found |
+| `400` | Validation error (field-level details), malformed JSON or unknown field |
+| `401` | Missing or invalid token (`WWW-Authenticate: Bearer error="invalid_token"`) |
+| `403` | Authenticated but not allowed (missing role or not the owner) |
+| `404` | Not found, or not readable by the caller |
 | `409` | Lifecycle or inventory conflict |
+| `413` / `429` | Body over 64 kB / rate limit exceeded |
 
-List endpoints return `{data, total, limit, offset, ...}` and accept `limit` (1–200, default 50) and `offset`. Comma-separated filters can also be repeated (`?status=a&status=b`).
+List endpoints return `{data, total, limit, offset, ...}` and accept `limit` (1–200, default 50) and `offset` (0–100000). Unknown query parameters are rejected. Comma-separated filters can also be repeated (`?status=a&status=b`).
 
 The examples use the seeded mock-data ids. The id prefix tells you the record type: `1111…` people, `2222…` courses, `3333…` labs, `4444…` assets, `5555…` tickets.
 
-```bash
-B=http://localhost:3000/api/v1
-ADMIN=11111111-0000-4000-8000-000000000008        # Samira Khan (admin)
-DIRECTOR=11111111-0000-4000-8000-000000000007     # Jordan Blake (it_director)
-```
-
 ### Assets
 
-**`POST /assets`** adds an inventory asset. `category` is one of `hardware`, `laptop`, `iot_node` (physical), `software_license` or `cloud_voucher`. Physical assets may set `checkoutPeriodDays` (default 14). Vouchers require `creditTotal`.
+**`POST /assets`** (admin) adds an inventory asset. `category` is one of `hardware`, `laptop`, `iot_node` (physical), `software_license` or `cloud_voucher`. Physical assets may set `checkoutPeriodDays` (default 14). Vouchers require `creditTotal`.
 
 ```bash
-curl -X POST $B/assets -H 'content-type: application/json' -d '{
+curl -H "$H" -X POST $B/assets -H 'content-type: application/json' -d '{
   "name": "Arduino Uno R4 Kit", "category": "iot_node", "department": "Electrical & Computer Engineering",
   "totalStock": 25, "checkoutPeriodDays": 30 }'
-
-curl -X POST $B/assets -H 'content-type: application/json' -d '{
-  "name": "Oracle Cloud Credits", "category": "cloud_voucher", "department": "Computer Science",
-  "totalStock": 10, "creditTotal": 5000 }'
 ```
 
-The response includes `kind` (`physical` / `license` / `voucher`), `status`, `totalStock`, `availableStock`, `creditTotal` and `creditBalance` (vouchers only), and `metrics`, which holds `allocatedUnits`, `utilizationPct`, `activeAllocations`, `overdueAllocations` and `creditUsed`.
+**`GET /assets`** (any caller) searches the catalog. Retired assets are never listed. Filters: `category`, `kind`, `status`, `department` (substring), `available`, `q` (name and description; key values are never searched), `courseId` / `labId` (assets the group holds; limited to groups the caller may see).
 
-**`GET /assets`** searches the catalog. Retired assets are never listed. Filters can be combined:
+**`GET /assets/{asset_id}`** (any caller), **`PUT /assets/{asset_id}`** and **`DELETE /assets/{asset_id}`** (admin) read, update and retire one asset. `PUT` can change `name`, `description`, `department`, `totalStock`, `checkoutPeriodDays` and `creditTotal`; shrinking below what is allocated is `409`; `category` cannot change. `DELETE` soft-deletes and returns `409` while units are checked out or an open ticket requests the asset.
 
-| Param | Meaning |
-|---|---|
-| `category` | comma list of categories |
-| `kind` | `physical`, `license` or `voucher` |
-| `status` | comma list of `available`, `reserved`, `checkedout`, `overdue` |
-| `department` | case-insensitive substring of the owning department or program |
-| `available` | `true` (units in the pool) or `false` (pool empty) |
-| `q` | text search in name and description |
-| `courseId` / `labId` | assets the course or lab currently holds (active allocations) |
-
-```bash
-curl "$B/assets?department=electrical&available=true"
-curl "$B/assets?category=laptop,hardware&status=available,reserved"
-curl "$B/assets?labId=33333333-0000-4000-8000-000000000002"
-```
-
-**`GET /assets/{asset_id}`**, **`PUT /assets/{asset_id}`** and **`DELETE /assets/{asset_id}`** read, update and retire one asset.
-
-```bash
-curl $B/assets/44444444-0000-4000-8000-000000000001
-curl -X PUT $B/assets/44444444-0000-4000-8000-000000000001 -H 'content-type: application/json' \
-  -d '{"totalStock": 24, "description": "Refreshed fleet"}'
-curl -X DELETE $B/assets/44444444-0000-4000-8000-000000000002     # 204
-```
-
-Rules for `PUT`:
-
-* You can change `name`, `description`, `department`, `totalStock`, `checkoutPeriodDays` (physical assets) and `creditTotal` (vouchers).
-* Changing `totalStock` shifts `availableStock` by the same delta. Changing `creditTotal` shifts `creditBalance` the same way. Either change is refused (`409`) if it would drop below what is already allocated.
-* `category` cannot change.
-
-`DELETE` soft-deletes the asset by setting `retiredAt`. It returns `409` while units are checked out or a pending or approved ticket requests the asset.
-
-**`POST /assets/{asset_id}/return`** processes the return of a checked-out physical device. It closes the allocation (`status: returned`, `returnedAt`), puts its units back into the pool and returns the allocation (with check-out duration tracking) plus the updated asset. The actor must be an `admin` or `it_director`.
-
-```bash
-# allocation 77777777-...-003: two Saleae analyzers, seeded as overdue
-curl -X POST $B/assets/44444444-0000-4000-8000-000000000007/return -H 'content-type: application/json' \
-  -d "{\"allocationId\": \"77777777-0000-4000-8000-000000000003\", \"actorId\": \"$ADMIN\", \"note\": \"Returned to ECE stockroom\"}"
-```
+**`POST /assets/{asset_id}/return`** (admin) processes the return of a checked-out physical device: `{allocationId, note?}`. The actor is the token `sub`.
 
 ### Allocations
 
-**`GET /assets/allocations`** lists resource allocations: checked-out devices, license keys and voucher codes, with summary metrics. Filters:
-
-| Param | Meaning |
-|---|---|
-| `courseId` / `labId` | the requesting group; the response also echoes it as `group` |
-| `status` | `active` (default: `checkedout`, `overdue`, `issued`), `all`, or a comma list of those statuses plus `returned` |
-| `category` | comma list of categories |
-| `assetId`, `ticketId` | a single asset or ticket |
-
-Each allocation includes its `token` (license key `LIC-…`, voucher code `VCH-…` or hardware assignment token `HW-…`). Physical allocations also carry `tracking`: `checkoutDurationHours`, `dueAt`, `isOverdue`, `overdueByHours`, `hoursRemaining` and `returnedLate`.
-
-`metrics` covers the whole filtered set: `activeAllocations`, `checkedOutUnits`, `overdueUnits`, `returnedUnits`, `licenseKeysIssued`, `licenseSeatsIssued`, `voucherCodesIssued` and `voucherCreditIssued`.
-
-```bash
-curl "$B/assets/allocations?courseId=22222222-0000-4000-8000-000000000002"
-curl "$B/assets/allocations?labId=33333333-0000-4000-8000-000000000002&category=hardware,iot_node"
-curl "$B/assets/allocations?status=all"
-```
+**`GET /assets/allocations`** lists allocations the caller may read (admin: all; faculty: those of their own tickets, courses and labs). Filters: `courseId` / `labId` (a group the caller is not associated with is `404`), `status` (`active` default, `all`, or a list), `category`, `assetId`, `ticketId`. Each allocation carries `token` (decrypted for admin and the requester, otherwise `null`) and, for physical items, `tracking`. `metrics` covers the readable, filtered set.
 
 ### Tickets
 
-**`POST /assets/tickets`** submits a request. `requesterId` must be the instructor of `courseId` or the faculty advisor of `labId`; give exactly one of the two. `items` holds 1–25 lines, each for a different asset:
-
-| Item field | Applies to |
-|---|---|
-| `quantity` | all items (default 1) |
-| `creditAmount` | required for vouchers, not allowed otherwise |
-| `loanDays` | physical items only (defaults to the asset's `checkoutPeriodDays`) |
-| `justification` | all items, optional |
-
-`priority` is `low`, `normal` (default), `high` or `urgent`.
+**`POST /assets/tickets`** (faculty) submits a request for `courseId` or `labId` (exactly one; the caller must be its instructor / advisor). The owner is the token `sub`, stored as `requesterSub`. Body fields such as `requesterId` or `actorId` are rejected with `400`.
 
 ```bash
-curl -X POST $B/assets/tickets -H 'content-type: application/json' -d '{
-  "title": "Jetsons and AWS credit for the edge ML project",
-  "projectName": "Edge Inference",
-  "priority": "high",
-  "requesterId": "11111111-0000-4000-8000-000000000004",
+curl -H "$H" -X POST $B/assets/tickets -H 'content-type: application/json' -d '{
+  "title": "Jetsons and AWS credit for the edge ML project", "priority": "high",
   "labId": "33333333-0000-4000-8000-000000000001",
   "items": [
     { "assetId": "44444444-0000-4000-8000-000000000005", "quantity": 2, "loanDays": 21 },
-    { "assetId": "44444444-0000-4000-8000-000000000011", "quantity": 1, "creditAmount": 750 },
-    { "assetId": "44444444-0000-4000-8000-000000000009", "quantity": 3 }
-  ] }'
+    { "assetId": "44444444-0000-4000-8000-000000000011", "quantity": 1, "creditAmount": 750 } ] }'
 ```
 
-**`GET /assets/tickets`** lists requests. Without `status` it lists only active requests (`pending`, `approved`, `allocated`). Filters:
+**`GET /assets/tickets`** lists the caller's readable tickets (default statuses `pending`, `approved`, `allocated`). Filters: `status`, `priority`, `courseId`, `labId`, `requesterSub` (a filter only; it cannot widen the caller's scope), `courseCode` + `section`, `project`, `category`, `assetId`.
 
-| Param | Meaning |
-|---|---|
-| `status` | comma list of statuses |
-| `priority` | comma list of priorities |
-| `courseId`, `labId`, `requesterId` | the requesting group or person |
-| `courseCode` and `section` | for example `CS763` and `A1` |
-| `project` | substring of the project name or lab name |
-| `category` | tickets with a line of that asset category |
-| `assetId` | tickets with a line for that asset |
+**`GET /assets/tickets/{ticket_id}`** returns the ticket with items, `events` (each with `actorSub`), `allocations` and `metrics`. No names, e-mails or roles are included.
 
-`metrics.byStatus` counts the matches per status.
+**`PUT /assets/tickets/{ticket_id}`** edits a pending ticket (its requester only) and/or performs a transition:
 
-```bash
-curl "$B/assets/tickets?status=pending,approved"
-curl "$B/assets/tickets?courseCode=CS763&section=A1&status=pending,approved,allocated,closed"
-curl "$B/assets/tickets?category=cloud_voucher&project=genomics"
-```
+| From | To | Who |
+|---|---|---|
+| `pending` | `approved` | admin |
+| `pending` / `approved` | `rejected` (needs `rejectionReason`) | admin |
+| `allocated` / `rejected` | `closed` | admin or the requester (`allocated` only after all devices are returned) |
+| any | `allocated` | refused (`409`); use `/allocate` |
 
-**`GET /assets/tickets/{ticket_id}`** returns the ticket with its items, `events` (the audit log of every transition), `allocations` and `metrics`. The metrics are `itemCount`, `unitsRequested`, `creditRequested`, `unitsAllocated`, `creditAllocated`, `keysIssued`, `outstandingPhysicalUnits`, `unitsReturned`, `hoursToReview`, `hoursToAllocation`, `hoursOpen` and `eventCount`.
+**`DELETE /assets/tickets/{ticket_id}`** deletes a `pending` ticket (requester only; `204`).
 
-**`PUT /assets/tickets/{ticket_id}`** does two things:
+**`POST /assets/tickets/{ticket_id}/allocate`** (admin) is the allocation engine: one transaction claims the approved ticket, deducts each pool, issues and **encrypts** a key per line. The body may only contain an optional `note`.
 
-* Edits contents (`title`, `description`, `projectName`, `priority`, `items`). This works only while the ticket is `pending`.
-* Performs a review transition with `status` and `actorId` (plus optional `note`):
+### Full flow
 
-| From | To | Who | Notes |
-|---|---|---|---|
-| `pending` | `approved` | `it_director` | Inventory is **not** changed; requested assets show `reserved` |
-| `pending` / `approved` | `rejected` | `it_director` | `rejectionReason` required |
-| `allocated` / `rejected` | `closed` | `admin`, `it_director` or the requester | `allocated` tickets close only after all physical devices are returned |
-| any | `allocated` | n/a | Refused (`409`); use the allocate command |
-
-```bash
-T=55555555-0000-4000-8000-000000000001      # seeded pending ticket
-curl -X PUT $B/assets/tickets/$T -H 'content-type: application/json' -d '{"priority": "urgent"}'
-curl -X PUT $B/assets/tickets/$T -H 'content-type: application/json' \
-  -d "{\"status\": \"approved\", \"actorId\": \"$DIRECTOR\", \"note\": \"Approved for weeks 9-14\"}"
-```
-
-**`DELETE /assets/tickets/{ticket_id}`** deletes a `pending` request (`204`). Reviewed tickets return `409` so the audit trail stays intact.
-
-**`POST /assets/tickets/{ticket_id}/allocate`** is the allocation engine and must be run by an `admin`. It works on an `approved` ticket. In **one database transaction** it:
-
-1. claims the ticket (`approved → allocated`; a concurrent second call gets `409`)
-2. atomically deducts each line from its pool, along with credit from the voucher balance
-3. creates an allocation for each line, with a generated license key, voucher code or hardware token and, for physical items, a due date
-4. logs the event
-
-If any pool is short, the whole allocation is rolled back. The response is `409` with the requested and available amounts, and the ticket stays `approved`.
-
-```bash
-curl -X POST $B/assets/tickets/$T/allocate -H 'content-type: application/json' \
-  -d "{\"actorId\": \"$ADMIN\", \"note\": \"Collected at IT desk\"}"
-```
-
-### Full flow (example)
-
-1. `POST /assets/tickets`: the ticket is `pending`.
-2. `PUT /assets/tickets/{id}` with `{status: "approved", actorId: <it_director>}`: the ticket is `approved` and stock is unchanged.
-3. `POST /assets/tickets/{id}/allocate` with `{actorId: <admin>}`: the ticket is `allocated`, stock is deducted and keys are issued.
-4. `POST /assets/{asset_id}/return` with `{allocationId, actorId}` for each physical line: units go back to the pool.
-5. `PUT /assets/tickets/{id}` with `{status: "closed", actorId}`: the ticket is `closed`.
+1. Faculty `POST /assets/tickets` → `pending`.
+2. Admin `PUT /assets/tickets/{id}` `{status: "approved"}` → `approved`, stock unchanged.
+3. Admin `POST /assets/tickets/{id}/allocate` → `allocated`, stock deducted, keys issued (stored encrypted).
+4. Admin `POST /assets/{asset_id}/return` for each physical line.
+5. Admin or the requester `PUT /assets/tickets/{id}` `{status: "closed"}`.
 
 ---
 
 ## Data model
 
 ```
-Person (role: instructor | faculty_advisor | it_director | admin)
-Course (code, section, term, department) ── instructor → Person
-ResearchLab (name, department) ── facultyAdvisor → Person
-Asset (category, department, totalStock, availableStock, status,
-       checkoutPeriodDays?, creditTotal?, creditBalance?, retiredAt?)
-Ticket (status, priority, projectName, requester, course | lab, reviewer, allocator, timestamps)
+Person (mock directory; id == token sub)  -- only used for course/lab associations
+Course (code, section, term, department) ── instructorId → Person.id
+ResearchLab (name, department) ── facultyAdvisorId → Person.id
+Asset (category, department, totalStock, availableStock, status, checkoutPeriodDays?, creditTotal?, creditBalance?, retiredAt?)
+Ticket (status, priority, projectName, requesterSub, course | lab, reviewedBySub?, allocatedBySub?, timestamps)
   ├─ TicketItem (asset, quantity, creditAmount?, loanDays?, justification)
-  ├─ TicketEvent (fromStatus → toStatus, actor, note, createdAt)   -- audit log
-  └─ Allocation (ticketItem, asset, course | lab, quantity, creditAmount?, token,
-                 status: checkedout | overdue | issued | returned, dueAt?, returnedAt?)
+  ├─ TicketEvent (fromStatus → toStatus, actorSub, note, createdAt)
+  └─ Allocation (ticketItem, asset, course | lab, quantity, creditAmount?, token [v1 ciphertext], status, allocatedBySub, returnedBySub?, dueAt?, returnedAt?)
+AuditLog (sub, action, objectType, objectId, outcome, requestId, createdAt)   -- append-only (DB trigger)
 ```
 
-The migration (`prisma/migrations/20261116000000_init`) also adds `CHECK` constraints, so the database itself refuses a negative stock or credit balance, more available units than total stock, a non-positive line quantity, or a ticket tied to both or neither of a course and a lab.
+The init migration adds `CHECK` constraints (no negative stock or credit, a ticket belongs to exactly one of course or lab). `20261201000000_secure_identity_audit` replaces the Person foreign keys by subs, drops the unique index on the (now ciphertext) token and adds the audit log with its trigger.
 
 ## Mock data (`mock-data/`)
 
-| File | Contents |
-|---|---|
-| `people.json` | 3 instructors, 3 faculty advisors, 1 IT director, 2 admins |
-| `courses.json` | CS763 A1, CS777 A1, EC544 A1, CS601 O1 (Fall 2026) |
-| `labs.json` | Secure Systems Lab, IoT & Edge Computing Lab, Cloud Data Lab |
-| `assets.json` | 13 assets: 2 laptop models, 2 IoT node types, 3 hardware items, 3 software licenses, 3 cloud voucher pools |
-| `tickets.json` | 10 tickets: 2 pending, 2 approved, 1 rejected, 3 allocated (one with an overdue analyzer), 2 closed (one after allocation and return, one after rejection) |
-
-Ticket timestamps are stored as "days ago" offsets and resolved when the seed runs, so the demo always shows a realistic timeline. One check-out is overdue in the demo.
+`people.json`, `courses.json`, `labs.json`, `assets.json`, `tickets.json` as in PA2, plus `principals.json` (ready-made callers for `mock_issuer.py issue`). Course and lab ownership comes from `courses.json` / `labs.json`, never from token claims.
 
 ## Project layout
 
 ```
 src/
-  app.ts, server.ts         Express app, process entry point
-  routes/                   HTTP layer: parse/validate, call a service, send JSON
-  services/                 Business rules: lifecycle, allocation engine, returns, metrics
-  repositories/             Prisma data access: filters, atomic stock updates, status refresh
-  validation/schemas.ts     Zod schemas for bodies, params, queries
-  lib/                      config, prisma client, errors, logger, asset kinds and token generation
+  app.ts, server.ts         Express app (security headers, auth, rate limits), process entry point
+  auth/                     config (key loading), jwt (verification), middleware, policy (roles and read scopes), principal
+  routes/                   HTTP layer: validate, call a service, send JSON
+  services/                 Business rules, allocation engine, serializers (explicit DTOs, key decryption)
+  repositories/             Prisma data access with the caller's read scope inside the query
+  validation/schemas.ts     Zod allowlist schemas
+  lib/                      config, crypto, audit, errors, logger, rate limit, legacy key migration
   jobs/overdueJob.ts        Periodic overdue sweep
-prisma/                     schema, migration, seed
-mock-data/                  JSON seed data
-tests/                      Vitest + Supertest integration tests
+prisma/                     schema, migrations, seed, encrypt-legacy
+mock-data/                  JSON seed data and sample principals
+mock_issuer.py              Local token issuer (keygen / issue)
+tests/                      Vitest + Supertest tests; tests/security holds the PA3 security suite
 ```
-
----
 
 ## Assumptions
 
-These are the interpretations chosen where the specification was ambiguous.
-
-1. **No authentication.** The specification defines none. Identity is supplied in the request body (`requesterId` on ticket creation, `actorId` on transitions, allocation and returns) and checked against the `Person` table and its role. This is a functional baseline, not an access-control design.
-2. **Roles.**
-   * Only the course's instructor or the lab's faculty advisor may submit a ticket for that group.
-   * Only the `it_director` approves or rejects ("IT director sign-off").
-   * Only an `admin` executes allocations ("processed by an administrator").
-   * Returns are processed by an `admin` or the `it_director`.
-   * A ticket can be closed by an `admin`, the `it_director` or its requester.
-3. **Assets are pools, not individual serial-numbered units.** `totalStock` and `availableStock` count units: devices, license seats or voucher codes. A ticket line requests `quantity` units of one asset.
-4. **Polymorphism by category.** `hardware`, `laptop` and `iot_node` are physical. They have a loan period, a due date, check-out duration tracking and returns. `software_license` issues one alphanumeric key per allocation line covering `quantity` seats; licenses are never returned. `cloud_voucher` pools have both a code count and a credit balance (`creditTotal` / `creditBalance`, 2-decimal currency). A voucher line's `creditAmount` is the total credit for that line and is deducted from the balance, which can never go below zero. That rule is enforced by an atomic conditional update and by a database `CHECK`.
-5. **Asset status flag** is derived and kept in sync after every change. In order of precedence:
-   * `overdue`: some unit is past its due date
-   * `checkedout`: no units are left in the pool
-   * `reserved`: an approved ticket is waiting for allocation of this asset
-   * `available`: otherwise
-
-   Allocations carry their own status: `checkedout`, `overdue`, `issued` (digital) or `returned`.
-6. **Overdue detection** runs on every read of assets, tickets and allocations, and in a background sweep every 5 minutes.
-7. **"Multi-tiered requests"** means a ticket with several lines across asset kinds, plus a priority tier (`low` / `normal` / `high` / `urgent`).
-8. **Approval does not reserve stock.** Inventory changes only through the allocate command, as the specification requires. If two approved tickets compete for the same units, the first to be allocated wins and the other gets `409` without any change to the database.
-9. **Allocation is all-or-nothing per ticket.** Partial fulfilment is not supported.
-10. **Closing.** An `allocated` ticket can be closed only after all of its physical devices are returned. `rejected` tickets can also be closed. The `approved → rejected` transition lets the IT director withdraw an approval before allocation.
-11. **Deleting.** Assets are soft-deleted (retired) so ticket and allocation history stays intact. Tickets can be hard-deleted only while `pending`.
-12. **"Department program"** filtering uses the asset's `department` field (case-insensitive substring). **"Project"** filtering matches the ticket's `projectName` or the lab name. **"Course section"** filtering uses `courseCode` and `section`.
-13. **Ticket listing default.** "All active requests" means `pending`, `approved` and `allocated`. Pass `status` to see `rejected` or `closed` tickets.
-14. **`GET /assets/allocations`** without `courseId` or `labId` returns all groups (an administrative overview). With one, the response is scoped to that course or lab.
-15. **Returns** name the allocation being returned (`allocationId`), because a pool can have several open check-outs. One return closes the whole allocation line.
-16. **Logging metrics.** Every request produces one JSON log line on stdout, and lifecycle events (`ticket_submitted`, `ticket_transition`, `ticket_allocated`, `asset_returned`, …) are logged with durations and quantities. Tests silence logs with `LOG_LEVEL=silent`.
-17. The outdated root `spec.md` was ignored as instructed.
+See [SECURITY_NOTES.md](SECURITY_NOTES.md) for the security assumptions and known limitations. The functional assumptions of PA2 (asset pools, polymorphic kinds, overdue detection, all-or-nothing allocation, soft-delete of assets) still apply, with these changes: roles are `admin`, `faculty_instructor` and `student` (the PA2 IT director and administrator are both `admin`), identity comes only from the token, and overdue detection on reads starts a write only when something is actually overdue.
