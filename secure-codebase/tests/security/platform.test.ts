@@ -153,6 +153,6 @@ describe('V6 container hardening (Dockerfile)', () => {
   it('bakes no secrets into the image or compose file', () => {
     const compose = readFileSync(new URL('../../docker-compose.yml', import.meta.url), 'utf8');
     expect(docker + compose).not.toMatch(/BEGIN [A-Z ]*PRIVATE KEY|FIELD_ENCRYPTION_KEY=\S/);
-    expect(compose).not.toMatch(/POSTGRES_PASSWORD:\s*[^$\s]/);
+    expect(compose).not.toMatch(/^\s*POSTGRES_PASSWORD:\s*(?!\$\{)\S/m);
   });
 });

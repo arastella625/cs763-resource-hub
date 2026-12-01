@@ -1,6 +1,6 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — periodic job that flags overdue physical check-outs
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 — periodic job that flags overdue check-outs (reads only probe; this job does the writes)
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review

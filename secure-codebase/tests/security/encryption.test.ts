@@ -128,7 +128,7 @@ describe('Allocation.token at rest and on every output path', () => {
   });
 
   it('refuses a ciphertext moved to another record and a flipped byte', async () => {
-    const [a, b] = allocations as [{ id: string }, { id: string }];
+    const [a, b] = allocations as unknown as [{ id: string }, { id: string }];
     const original = await raw(b.id);
     const moved = await raw(a.id);
     try {

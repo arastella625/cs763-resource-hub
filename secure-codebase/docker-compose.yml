@@ -1,20 +1,23 @@
 # Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-# Tool: Claude Code (claude-opus-5-5)
-# Prompt Summary: PA2 functional baseline — PostgreSQL, one-shot migrate + seed job, and the app
+# Tool: Claude Code (claude-sonnet-5-5)
+# Prompt Summary: PA3 — PostgreSQL, one-shot migrate + seed + key-encryption job, and the hardened app; secrets only from .env / the shell
 # AI Contribution: ~100% (generated)
 # Human Modifications: none yet
 # Verification: pending human review
 # Confidence: pending
+#
+# Secrets are never written here: POSTGRES_*, FIELD_ENCRYPTION_KEY and the JWT settings come from
+# .env (copy .env.example) or from the shell. Only the public JWT key is mounted, read-only.
 
 services:
   db:
     image: postgres:17
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-    ports:
-      - "127.0.0.1:5432:5432"
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    # No ports: the database is reachable only from the compose network.
+    # For `npm test` on the host use `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db`.
     volumes:
       - db-data:/var/lib/postgresql/data
     healthcheck:
@@ -24,10 +27,9 @@ services:
       retries: 10
       start_period: 10s
 
-  # One-shot job: applies Prisma migrations and loads the mock data, then exits.
-  # The seed only inserts records that do not exist yet, so restarts keep live data.
-  # Uses the build stage, which has the Prisma CLI and tsx, so the runtime image
-  # stays production-only.
+  # One-shot job: applies Prisma migrations, loads the mock data and encrypts any legacy plaintext
+  # keys, then exits. The seed only inserts records that do not exist yet, so restarts keep live data.
+  # Uses the build stage, which has the Prisma CLI and tsx, so the runtime image stays production-only.
   migrate:
     build:
       context: .
@@ -35,7 +37,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-    command: ["sh", "-c", "npx prisma migrate deploy && npx prisma db seed"]
+    command: ["sh", "-c", "npx prisma migrate deploy && npx prisma db seed && npx tsx prisma/encrypt-legacy.ts"]
     depends_on:
       db:
         condition: service_healthy
@@ -48,8 +50,19 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       PORT: 3000
+      JWT_PUBLIC_KEY_PATH: /run/keys/jwt_public.pem
+    volumes:
+      # Public key only (written by `python mock_issuer.py keygen`); the private key never enters a container.
+      - ${JWT_KEYS_DIR:-./keys}/jwt_public.pem:/run/keys/jwt_public.pem:ro
     ports:
       - "${PORT:-3000}:3000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/v1/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s

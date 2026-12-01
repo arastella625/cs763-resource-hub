@@ -1,14 +1,17 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — asset inventory lifecycle: CRUD, overdue sweep and physical device returns
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 — asset inventory lifecycle: admin-only writes with audit rows, non-blocking overdue sweep, returns
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review
 // Confidence: pending
 
 import { Prisma } from '../generated/prisma/client.js';
-import { AllocationStatus, PersonRole, TicketStatus } from '../generated/prisma/enums.js';
+import { requireAdmin } from '../auth/policy.js';
+import type { Principal } from '../auth/principal.js';
+import { AllocationStatus, TicketStatus } from '../generated/prisma/enums.js';
 import { DEFAULT_CHECKOUT_PERIOD_DAYS, kindOf } from '../lib/assetKinds.js';
+import { recordAudit } from '../lib/audit.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
@@ -17,32 +20,55 @@ import {
   buildAssetWhere,
   findActiveAsset,
   findAssets,
+  hasOverdueCandidates,
   markOverdueAllocations,
   refreshAssetStatuses,
   restoreStock,
 } from '../repositories/assetRepository.js';
 import { allocationInclude } from '../repositories/allocationRepository.js';
 import type { AssetQuery, CreateAssetInput, ReturnAssetInput, UpdateAssetInput } from '../validation/schemas.js';
-import { requireActor } from './actors.js';
 import { serializeAllocation, serializeAsset } from './serializers.js';
 
 const decimal = (n: number) => new Prisma.Decimal(n.toFixed(2));
 
-/** Flags overdue physical check-outs and refreshes the affected pools' status flags. */
-export async function sweepOverdue(now = new Date()) {
-  return prisma.$transaction(async (tx) => {
-    const assetIds = await markOverdueAllocations(tx, now);
-    if (assetIds.length > 0) {
-      await refreshAssetStatuses(tx, assetIds);
-      logger.info('allocations_marked_overdue', { assetIds });
-    }
-    return assetIds;
+let sweepInFlight: Promise<string[]> | null = null;
+
+/**
+ * Flags overdue physical check-outs and refreshes the affected pools' status flags.
+ * Reads call this, so it must stay cheap and harmless to the allocation engine (STRIDE T2):
+ *  - a read-only probe decides whether there is anything to do, so ordinary reads open no write transaction;
+ *  - concurrent callers share one in-flight sweep;
+ *  - the write skips rows locked by other transactions and gives up on a lock after 2 s.
+ */
+export function sweepOverdue(now = new Date()): Promise<string[]> {
+  sweepInFlight ??= runSweep(now).finally(() => {
+    sweepInFlight = null;
   });
+  return sweepInFlight;
+}
+
+async function runSweep(now: Date): Promise<string[]> {
+  if (!(await hasOverdueCandidates(prisma, now))) return [];
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`;
+      const assetIds = await markOverdueAllocations(tx, now);
+      if (assetIds.length > 0) {
+        await refreshAssetStatuses(tx, assetIds);
+        logger.info('allocations_marked_overdue', { assetIds });
+      }
+      return assetIds;
+    });
+  } catch (err) {
+    // A contended sweep is retried by the next read or by the periodic job.
+    logger.warn('overdue_sweep_skipped', { message: err instanceof Error ? err.message : String(err) });
+    return [];
+  }
 }
 
 async function loadAsset(id: string) {
   const asset = await findActiveAsset(id);
-  if (!asset) throw notFound(`Asset ${id} not found`);
+  if (!asset) throw notFound();
   return asset;
 }
 
@@ -77,7 +103,8 @@ function checkKindSpecificFields(
   }
 }
 
-export async function createAsset(input: CreateAssetInput) {
+export async function createAsset(p: Principal, input: CreateAssetInput) {
+  requireAdmin(p);
   const kind = kindOf(input.category);
   checkKindSpecificFields(kind, input);
   if (kind === 'voucher' && input.creditTotal === undefined) {
@@ -99,6 +126,7 @@ export async function createAsset(input: CreateAssetInput) {
       },
     });
     await refreshAssetStatuses(tx, [created.id]);
+    await recordAudit(tx, { sub: p.sub, action: 'asset.create', objectType: 'asset', objectId: created.id });
     return tx.asset.findUniqueOrThrow({ where: { id: created.id } });
   });
 
@@ -106,7 +134,8 @@ export async function createAsset(input: CreateAssetInput) {
   return serializeAsset(asset);
 }
 
-export async function updateAsset(id: string, input: UpdateAssetInput) {
+export async function updateAsset(p: Principal, id: string, input: UpdateAssetInput) {
+  requireAdmin(p);
   const current = await loadAsset(id);
   const kind = kindOf(current.category);
   if (input.category !== undefined && input.category !== current.category) {
@@ -156,6 +185,7 @@ export async function updateAsset(id: string, input: UpdateAssetInput) {
     }
 
     await refreshAssetStatuses(tx, [id]);
+    await recordAudit(tx, { sub: p.sub, action: 'asset.update', objectType: 'asset', objectId: id });
     return tx.asset.findUniqueOrThrow({ where: { id } });
   });
 
@@ -168,7 +198,8 @@ export async function updateAsset(id: string, input: UpdateAssetInput) {
  * Retires (soft-deletes) an asset so allocation and ticket history stays intact.
  * Refused while physical units are still checked out or open tickets reference it.
  */
-export async function deleteAsset(id: string) {
+export async function deleteAsset(p: Principal, id: string) {
+  requireAdmin(p);
   await loadAsset(id);
   const [outstanding, openTickets] = await Promise.all([
     prisma.allocation.count({
@@ -181,7 +212,10 @@ export async function deleteAsset(id: string) {
   if (outstanding > 0 || openTickets > 0) {
     throw conflict('Asset is still in use', { outstandingCheckouts: outstanding, openTickets });
   }
-  await prisma.asset.update({ where: { id }, data: { retiredAt: new Date() } });
+  await prisma.$transaction(async (tx) => {
+    await tx.asset.update({ where: { id }, data: { retiredAt: new Date() } });
+    await recordAudit(tx, { sub: p.sub, action: 'asset.delete', objectType: 'asset', objectId: id });
+  });
   logger.info('asset_retired', { assetId: id });
 }
 
@@ -189,12 +223,12 @@ export async function deleteAsset(id: string) {
  * Processes the return of a checked-out physical device: closes the allocation with a
  * return timestamp and puts its units back into the pool, in one transaction.
  */
-export async function returnAsset(assetId: string, input: ReturnAssetInput) {
+export async function returnAsset(p: Principal, assetId: string, input: ReturnAssetInput) {
+  requireAdmin(p);
   const asset = await loadAsset(assetId);
   if (kindOf(asset.category) !== 'physical') {
-    throw badRequest(`Only physical assets can be returned; ${asset.name} is ${asset.category}`);
+    throw badRequest('Only physical assets can be returned');
   }
-  const actor = await requireActor(input.actorId, [PersonRole.admin, PersonRole.it_director], 'Processing a return');
 
   const quantity = await prisma.$transaction(async (tx) => {
     const returnedAt = new Date();
@@ -207,20 +241,21 @@ export async function returnAsset(assetId: string, input: ReturnAssetInput) {
       data: {
         status: AllocationStatus.returned,
         returnedAt,
-        returnedById: actor.id,
+        returnedBySub: p.sub,
         returnNote: input.note ?? null,
       },
     });
     if (closed.count !== 1) {
       const existing = await tx.allocation.findUnique({ where: { id: input.allocationId } });
       if (!existing || existing.assetId !== assetId) {
-        throw notFound(`Allocation ${input.allocationId} not found for asset ${assetId}`);
+        throw notFound();
       }
-      throw conflict(`Allocation ${input.allocationId} is already ${existing.status}`);
+      throw conflict(`Allocation is already ${existing.status}`);
     }
     const { quantity: units } = await tx.allocation.findUniqueOrThrow({ where: { id: input.allocationId } });
     await restoreStock(tx, assetId, units);
     await refreshAssetStatuses(tx, [assetId]);
+    await recordAudit(tx, { sub: p.sub, action: 'asset.return', objectType: 'allocation', objectId: input.allocationId });
     return units;
   });
 
@@ -228,7 +263,7 @@ export async function returnAsset(assetId: string, input: ReturnAssetInput) {
     where: { id: input.allocationId },
     include: allocationInclude,
   });
-  const result = serializeAllocation(allocation);
+  const result = serializeAllocation(allocation, { principal: p });
   logger.info('asset_returned', {
     assetId,
     allocationId: allocation.id,
@@ -236,7 +271,7 @@ export async function returnAsset(assetId: string, input: ReturnAssetInput) {
     quantity,
     checkoutDurationHours: result.tracking?.checkoutDurationHours,
     returnedLate: result.tracking?.returnedLate,
-    actorId: actor.id,
+    actorSub: p.sub,
   });
   return { allocation: result, asset: await getAsset(assetId) };
 }

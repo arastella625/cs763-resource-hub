@@ -1,6 +1,6 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — idempotent seed that loads mock-data/*.json into the database
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 — idempotent seed that loads mock-data/*.json; actors are stored as subs and issued keys are encrypted
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review
@@ -20,6 +20,7 @@ import {
   TicketStatus,
 } from '../src/generated/prisma/enums.js';
 import { kindOf } from '../src/lib/assetKinds.js';
+import { allocationTokenAad, encryptField } from '../src/lib/crypto.js';
 import { prisma } from '../src/lib/prisma.js';
 import { refreshAssetStatuses } from '../src/repositories/assetRepository.js';
 
@@ -123,13 +124,13 @@ async function seed() {
           projectName: t.projectName ?? null,
           priority: t.priority,
           status: t.status,
-          requesterId: t.requesterId,
+          requesterSub: t.requesterId, // mock person id == token sub
           courseId: t.courseId ?? null,
           labId: t.labId ?? null,
-          reviewedById: t.review?.byId ?? null,
+          reviewedBySub: t.review?.byId ?? null,
           reviewedAt: t.review ? daysAgo(t.review.daysAgo, now) : null,
           rejectionReason: t.review?.rejectionReason ?? null,
-          allocatedById: t.allocation?.byId ?? null,
+          allocatedBySub: t.allocation?.byId ?? null,
           allocatedAt: t.allocation ? daysAgo(t.allocation.daysAgo, now) : null,
           closedAt: t.closed ? daysAgo(t.closed.daysAgo, now) : null,
           createdAt: daysAgo(t.createdDaysAgo, now),
@@ -148,20 +149,20 @@ async function seed() {
 
       // Event log mirroring the lifecycle the ticket went through.
       const events: Prisma.TicketEventCreateManyInput[] = [
-        { ticketId: t.id, fromStatus: null, toStatus: TicketStatus.pending, actorId: t.requesterId, note: 'submitted', createdAt: daysAgo(t.createdDaysAgo, now) },
+        { ticketId: t.id, fromStatus: null, toStatus: TicketStatus.pending, actorSub: t.requesterId, note: 'submitted', createdAt: daysAgo(t.createdDaysAgo, now) },
       ];
       let from: TicketStatus = TicketStatus.pending;
       if (t.review) {
         const to = rejected ? TicketStatus.rejected : TicketStatus.approved;
-        events.push({ ticketId: t.id, fromStatus: from, toStatus: to, actorId: t.review.byId, note: t.review.rejectionReason ?? t.review.note ?? null, createdAt: daysAgo(t.review.daysAgo, now) });
+        events.push({ ticketId: t.id, fromStatus: from, toStatus: to, actorSub: t.review.byId, note: t.review.rejectionReason ?? t.review.note ?? null, createdAt: daysAgo(t.review.daysAgo, now) });
         from = to;
       }
       if (t.allocation) {
-        events.push({ ticketId: t.id, fromStatus: from, toStatus: TicketStatus.allocated, actorId: t.allocation.byId, note: t.allocation.note ?? null, createdAt: daysAgo(t.allocation.daysAgo, now) });
+        events.push({ ticketId: t.id, fromStatus: from, toStatus: TicketStatus.allocated, actorSub: t.allocation.byId, note: t.allocation.note ?? null, createdAt: daysAgo(t.allocation.daysAgo, now) });
         from = TicketStatus.allocated;
       }
       if (t.closed) {
-        events.push({ ticketId: t.id, fromStatus: from, toStatus: TicketStatus.closed, actorId: t.closed.byId, note: t.closed.note ?? null, createdAt: daysAgo(t.closed.daysAgo, now) });
+        events.push({ ticketId: t.id, fromStatus: from, toStatus: TicketStatus.closed, actorSub: t.closed.byId, note: t.closed.note ?? null, createdAt: daysAgo(t.closed.daysAgo, now) });
       }
       await tx.ticketEvent.createMany({ data: events });
 
@@ -191,13 +192,14 @@ async function seed() {
               labId: t.labId ?? null,
               quantity: item.quantity,
               creditAmount: kind === 'voucher' ? money(item.creditAmount) : null,
-              token: item.allocation.token,
+              // Issued keys are encrypted before they are stored, bound to this allocation's id.
+              token: encryptField(item.allocation.token, allocationTokenAad(item.allocation.id)),
               status,
-              allocatedById: t.allocation.byId,
+              allocatedBySub: t.allocation.byId,
               allocatedAt,
               dueAt,
               returnedAt: returned ? daysAgo(item.allocation.returnedDaysAgo!, now) : null,
-              returnedById: returned ? t.allocation.byId : null,
+              returnedBySub: returned ? t.allocation.byId : null,
             },
           });
           await tx.asset.update({

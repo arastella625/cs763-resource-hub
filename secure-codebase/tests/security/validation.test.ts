@@ -25,7 +25,9 @@ afterAll(async () => {
   await fx?.cleanup();
 });
 
+type Body = () => Record<string, unknown>;
 const asset = (over: Record<string, unknown> = {}) => ({ name: 'Switch', category: 'hardware', department: 'IT', totalStock: 1, ...over });
+// Ticket bodies reference the fixtures, which exist only after beforeAll, so tables hold factories.
 const ticket = (over: Record<string, unknown> = {}) => ({
   title: 'T',
   courseId: fx.course.id,
@@ -80,21 +82,22 @@ describe('POST /assets/:id/return', () => {
 });
 
 describe('POST /tickets', () => {
-  it.each([
-    ['unknown field', ticket({ priorityBoost: 1 })],
-    ['actorId', ticket({ actorId: GOOD_ID })],
-    ['wrong type', ticket({ title: 5 })],
-    ['too long', ticket({ title: 't'.repeat(201) })],
-    ['bad course id', ticket({ courseId: BAD_ID })],
-    ['both course and lab', ticket({ labId: fx.lab.id })],
-    ['no items', ticket({ items: [] })],
-    ['too many items', ticket({ items: Array.from({ length: 26 }, () => ({ assetId: fx.license.id })) })],
-    ['unknown item field', ticket({ items: [{ assetId: fx.license.id, price: 1 }] })],
-    ['bad item id', ticket({ items: [{ assetId: BAD_ID }] })],
-    ['bad priority', ticket({ priority: 'asap' })],
-    ['huge quantity', ticket({ items: [{ assetId: fx.license.id, quantity: 100_000 }] })],
-  ])('rejects %s', async (_n, body) => {
-    expect((await api(app, t.instructor).post(TICKETS).send(body)).status).toBe(400);
+  const cases: [string, Body][] = [
+    ['unknown field', () => ticket({ priorityBoost: 1 })],
+    ['actorId', () => ticket({ actorId: GOOD_ID })],
+    ['wrong type', () => ticket({ title: 5 })],
+    ['too long', () => ticket({ title: 't'.repeat(201) })],
+    ['bad course id', () => ticket({ courseId: BAD_ID })],
+    ['both course and lab', () => ticket({ labId: fx.lab.id })],
+    ['no items', () => ticket({ items: [] })],
+    ['too many items', () => ticket({ items: Array.from({ length: 26 }, () => ({ assetId: fx.license.id })) })],
+    ['unknown item field', () => ticket({ items: [{ assetId: fx.license.id, price: 1 }] })],
+    ['bad item id', () => ticket({ items: [{ assetId: BAD_ID }] })],
+    ['bad priority', () => ticket({ priority: 'asap' })],
+    ['huge quantity', () => ticket({ items: [{ assetId: fx.license.id, quantity: 100_000 }] })],
+  ];
+  it.each(cases)('rejects %s', async (_n, body) => {
+    expect((await api(app, t.instructor).post(TICKETS).send(body())).status).toBe(400);
   });
 });
 

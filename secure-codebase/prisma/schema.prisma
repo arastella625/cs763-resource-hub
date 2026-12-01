@@ -1,6 +1,6 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — Prisma data model for courses, labs, people, assets, tickets and allocations
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 secure rewrite — actors are token subs (no Person FKs), encrypted Allocation.token, append-only AuditLog
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review
@@ -79,14 +79,10 @@ model Person {
   role      PersonRole
   createdAt DateTime   @default(now())
 
-  coursesTaught    Course[]      @relation("CourseInstructor")
-  labsAdvised      ResearchLab[] @relation("LabAdvisor")
-  ticketsRequested Ticket[]      @relation("TicketRequester")
-  ticketsReviewed  Ticket[]      @relation("TicketReviewer")
-  ticketsAllocated Ticket[]      @relation("TicketAllocator")
-  ticketEvents     TicketEvent[]
-  allocationsMade  Allocation[]  @relation("AllocationAllocator")
-  returnsReceived  Allocation[]  @relation("AllocationReturner")
+  // Local mock directory: a Person's id is the token `sub` of that person. It only feeds the
+  // course/lab associations below; it is never joined into ticket or allocation responses.
+  coursesTaught Course[]      @relation("CourseInstructor")
+  labsAdvised   ResearchLab[] @relation("LabAdvisor")
 }
 
 model Course {
@@ -156,23 +152,20 @@ model Ticket {
   projectName     String?
   priority        TicketPriority @default(normal)
   status          TicketStatus   @default(pending)
-  requesterId     String         @db.Uuid
+  requesterSub    String // token sub of the creator, set server-side
   courseId        String?        @db.Uuid
   labId           String?        @db.Uuid
-  reviewedById    String?        @db.Uuid
+  reviewedBySub   String?
   reviewedAt      DateTime?
   rejectionReason String?
-  allocatedById   String?        @db.Uuid
+  allocatedBySub  String?
   allocatedAt     DateTime?
   closedAt        DateTime?
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
 
-  requester   Person        @relation("TicketRequester", fields: [requesterId], references: [id])
   course      Course?       @relation(fields: [courseId], references: [id])
   lab         ResearchLab?  @relation(fields: [labId], references: [id])
-  reviewedBy  Person?       @relation("TicketReviewer", fields: [reviewedById], references: [id])
-  allocatedBy Person?       @relation("TicketAllocator", fields: [allocatedById], references: [id])
   items       TicketItem[]
   events      TicketEvent[]
   allocations Allocation[]
@@ -180,6 +173,7 @@ model Ticket {
   @@index([status])
   @@index([courseId])
   @@index([labId])
+  @@index([requesterSub])
 }
 
 /// One line of a multi-item request ticket.
@@ -206,12 +200,11 @@ model TicketEvent {
   ticketId   String        @db.Uuid
   fromStatus TicketStatus?
   toStatus   TicketStatus
-  actorId    String?       @db.Uuid
+  actorSub   String? // token sub of the caller who caused the transition
   note       String?
   createdAt  DateTime      @default(now())
 
-  ticket Ticket  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-  actor  Person? @relation(fields: [actorId], references: [id])
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
 
   @@index([ticketId])
 }
@@ -221,32 +214,48 @@ model TicketEvent {
 // ---------------------------------------------------------------------------
 
 model Allocation {
-  id            String           @id @default(uuid()) @db.Uuid
-  ticketId      String           @db.Uuid
-  ticketItemId  String           @unique @db.Uuid
-  assetId       String           @db.Uuid
-  courseId      String?          @db.Uuid
-  labId         String?          @db.Uuid
-  quantity      Int
-  creditAmount  Decimal?         @db.Decimal(12, 2)
-  token         String           @unique // license key, voucher code or hardware assignment token
-  status        AllocationStatus
-  allocatedById String           @db.Uuid
-  allocatedAt   DateTime         @default(now())
-  dueAt         DateTime?
-  returnedAt    DateTime?
-  returnedById  String?          @db.Uuid
-  returnNote    String?
+  id             String           @id @default(uuid()) @db.Uuid
+  ticketId       String           @db.Uuid
+  ticketItemId   String           @unique @db.Uuid
+  assetId        String           @db.Uuid
+  courseId       String?          @db.Uuid
+  labId          String?          @db.Uuid
+  quantity       Int
+  creditAmount   Decimal?         @db.Decimal(12, 2)
+  token          String // AES-256-GCM ciphertext (v1:<nonce>:<ct+tag>) of the license key, voucher code or hardware token
+  status         AllocationStatus
+  allocatedBySub String
+  allocatedAt    DateTime         @default(now())
+  dueAt          DateTime?
+  returnedAt     DateTime?
+  returnedBySub  String?
+  returnNote     String?
 
-  ticket      Ticket       @relation(fields: [ticketId], references: [id])
-  ticketItem  TicketItem   @relation(fields: [ticketItemId], references: [id])
-  asset       Asset        @relation(fields: [assetId], references: [id])
-  course      Course?      @relation(fields: [courseId], references: [id])
-  lab         ResearchLab? @relation(fields: [labId], references: [id])
-  allocatedBy Person       @relation("AllocationAllocator", fields: [allocatedById], references: [id])
-  returnedBy  Person?      @relation("AllocationReturner", fields: [returnedById], references: [id])
+  ticket     Ticket       @relation(fields: [ticketId], references: [id])
+  ticketItem TicketItem   @relation(fields: [ticketItemId], references: [id])
+  asset      Asset        @relation(fields: [assetId], references: [id])
+  course     Course?      @relation(fields: [courseId], references: [id])
+  lab        ResearchLab? @relation(fields: [labId], references: [id])
 
   @@index([assetId, status])
   @@index([courseId])
   @@index([labId])
+}
+
+// ---------------------------------------------------------------------------
+// Audit (append-only: a database trigger rejects UPDATE and DELETE)
+// ---------------------------------------------------------------------------
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  createdAt  DateTime @default(now())
+  sub        String?
+  action     String // e.g. asset.create, ticket.update, GET /api/v1/assets/tickets/:ticket_id
+  objectType String?
+  objectId   String?
+  outcome    String // success | denied | not_found
+  requestId  String?
+
+  @@index([objectId])
+  @@index([sub])
 }

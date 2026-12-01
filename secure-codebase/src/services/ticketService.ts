@@ -1,21 +1,31 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — help desk ticket pipeline: submission, edits, review transitions, listing
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 — help desk ticket pipeline with row-level authorization, token-sub identity and audit rows
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review
 // Confidence: pending
 
 import { Prisma } from '../generated/prisma/client.js';
-import { AllocationStatus, PersonRole, TicketStatus } from '../generated/prisma/enums.js';
+import {
+  canClose,
+  canModifyOwnTicket,
+  canReview,
+  courseAssociation,
+  labAssociation,
+  requireFaculty,
+  ticketReadScope,
+} from '../auth/policy.js';
+import type { Principal } from '../auth/principal.js';
+import { AllocationStatus, TicketStatus } from '../generated/prisma/enums.js';
 import { kindOf } from '../lib/assetKinds.js';
+import { recordAudit } from '../lib/audit.js';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
 import { type Db, refreshAssetStatuses } from '../repositories/assetRepository.js';
 import { buildTicketWhere, findTicketDetail, findTickets, recordEvent } from '../repositories/ticketRepository.js';
 import type { CreateTicketInput, TicketItemInput, TicketQuery, UpdateTicketInput } from '../validation/schemas.js';
-import { requireActor } from './actors.js';
 import { sweepOverdue } from './assetService.js';
 import { serializeTicketDetail, serializeTicketSummary } from './serializers.js';
 
@@ -31,9 +41,10 @@ const TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
   closed: [],
 };
 
-async function loadTicket(id: string, db: Db = prisma) {
-  const ticket = await findTicketDetail(id, db);
-  if (!ticket) throw notFound(`Ticket ${id} not found`);
+/** One query with the caller's read scope; a ticket the caller may not read is indistinguishable from a missing one. */
+async function loadTicket(id: string, p: Principal, db: Db = prisma) {
+  const ticket = await findTicketDetail(id, p, db);
+  if (!ticket) throw notFound();
   return ticket;
 }
 
@@ -74,24 +85,16 @@ const itemData = (items: TicketItemInput[]) =>
     justification: i.justification ?? null,
   }));
 
-export async function createTicket(input: CreateTicketInput) {
-  const requester = await prisma.person.findUnique({ where: { id: input.requesterId } });
-  if (!requester) throw badRequest(`requesterId ${input.requesterId} does not reference a known person`);
+export async function createTicket(p: Principal, input: CreateTicketInput) {
+  requireFaculty(p);
 
-  // Requests come from the course instructor or the lab's faculty advisor.
-  if (input.courseId) {
-    const course = await prisma.course.findUnique({ where: { id: input.courseId } });
-    if (!course) throw badRequest(`courseId ${input.courseId} does not reference a known course`);
-    if (course.instructorId !== requester.id) {
-      throw forbidden(`${requester.name} is not the instructor of ${course.code}-${course.section}`);
-    }
-  } else {
-    const lab = await prisma.researchLab.findUnique({ where: { id: input.labId! } });
-    if (!lab) throw badRequest(`labId ${input.labId} does not reference a known research lab`);
-    if (lab.facultyAdvisorId !== requester.id) {
-      throw forbidden(`${requester.name} is not the faculty advisor of ${lab.name}`);
-    }
-  }
+  // Requests come from the course instructor or the lab's faculty advisor, per the local mock
+  // directory. The association is part of the query; an unknown group and someone else's group
+  // give the same 403 so ids cannot be probed.
+  const group = input.courseId
+    ? await prisma.course.findFirst({ where: { id: input.courseId, ...courseAssociation(p) }, select: { id: true } })
+    : await prisma.researchLab.findFirst({ where: { id: input.labId!, ...labAssociation(p) }, select: { id: true } });
+  if (!group) throw forbidden();
 
   const ticketId = await prisma.$transaction(async (tx) => {
     await validateItems(input.items, tx);
@@ -101,22 +104,23 @@ export async function createTicket(input: CreateTicketInput) {
         description: input.description ?? null,
         projectName: input.projectName ?? null,
         priority: input.priority,
-        requesterId: requester.id,
+        requesterSub: p.sub, // identity comes only from the verified token
         courseId: input.courseId ?? null,
         labId: input.labId ?? null,
         items: { create: itemData(input.items) },
       },
     });
-    await recordEvent(tx, { ticketId: created.id, fromStatus: null, toStatus: TicketStatus.pending, actorId: requester.id, note: 'submitted' });
+    await recordEvent(tx, { ticketId: created.id, fromStatus: null, toStatus: TicketStatus.pending, actorSub: p.sub, note: 'submitted' });
+    await recordAudit(tx, { sub: p.sub, action: 'ticket.create', objectType: 'ticket', objectId: created.id });
     return created.id;
   });
   // Detail (with relation includes) is read after commit, outside the transaction connection.
-  const ticket = await loadTicket(ticketId);
+  const ticket = await loadTicket(ticketId, p);
 
-  const body = serializeTicketDetail(ticket);
+  const body = serializeTicketDetail(ticket, p);
   logger.info('ticket_submitted', {
     ticketId: ticket.id,
-    requesterId: requester.id,
+    requesterSub: p.sub,
     group: body.group,
     priority: ticket.priority,
     itemCount: body.metrics.itemCount,
@@ -126,13 +130,13 @@ export async function createTicket(input: CreateTicketInput) {
   return body;
 }
 
-export async function getTicket(id: string) {
+export async function getTicket(p: Principal, id: string) {
   await sweepOverdue();
-  return serializeTicketDetail(await loadTicket(id));
+  return serializeTicketDetail(await loadTicket(id, p), p);
 }
 
-export async function listTickets(query: TicketQuery) {
-  const { rows, total, byStatus } = await findTickets(buildTicketWhere(query), query.limit, query.offset);
+export async function listTickets(p: Principal, query: TicketQuery) {
+  const { rows, total, byStatus } = await findTickets(buildTicketWhere(query, p), query.limit, query.offset);
   return {
     data: rows.map(serializeTicketSummary),
     total,
@@ -147,20 +151,26 @@ export async function listTickets(query: TicketQuery) {
 const CONTENT_FIELDS = ['title', 'description', 'projectName', 'priority', 'items'] as const;
 
 /**
- * PUT /tickets/:id — edits the contents of a pending ticket and/or performs a review
- * transition (approve, reject, close). Both happen in one transaction.
+ * PUT /tickets/:id — edits the contents of a pending ticket (its requester only) and/or performs a
+ * review transition (approve or reject: admin only; close: admin or the requester).
+ * A ticket the caller cannot read is 404; a readable ticket without the needed role is 403.
  */
-export async function updateTicket(id: string, input: UpdateTicketInput) {
-  const current = await loadTicket(id);
+export async function updateTicket(p: Principal, id: string, input: UpdateTicketInput) {
+  const current = await loadTicket(id, p);
   const editsContent = CONTENT_FIELDS.some((f) => input[f] !== undefined);
   const target = input.status !== undefined && input.status !== current.status ? input.status : undefined;
 
-  if (editsContent && current.status !== TicketStatus.pending) {
-    throw conflict(`Only pending tickets can be edited; ticket is ${current.status}`);
+  if (editsContent) {
+    if (!canModifyOwnTicket(p, current.requesterSub)) throw forbidden();
+    if (current.status !== TicketStatus.pending) throw conflict(`Only pending tickets can be edited; ticket is ${current.status}`);
   }
 
-  let actor = null;
   if (target) {
+    if (target === TicketStatus.approved || target === TicketStatus.rejected) {
+      if (!canReview(p)) throw forbidden();
+    } else if (!canClose(p, current.requesterSub)) {
+      throw forbidden();
+    }
     if (target === TicketStatus.allocated) {
       throw conflict('Tickets move to allocated only through POST /api/v1/assets/tickets/{ticket_id}/allocate');
     }
@@ -169,19 +179,10 @@ export async function updateTicket(id: string, input: UpdateTicketInput) {
         allowed: TRANSITIONS[current.status],
       });
     }
-    if (target === TicketStatus.approved || target === TicketStatus.rejected) {
-      // Sign-off belongs to the IT director.
-      actor = await requireActor(input.actorId!, [PersonRole.it_director], `Setting a ticket to ${target}`);
-      if (target === TicketStatus.rejected && !input.rejectionReason) {
-        throw badRequest('rejectionReason is required to reject a ticket');
-      }
-    } else {
-      actor = await prisma.person.findUnique({ where: { id: input.actorId! } });
-      if (!actor) throw badRequest(`actorId ${input.actorId} does not reference a known person`);
-      const staff: PersonRole[] = [PersonRole.admin, PersonRole.it_director];
-      if (!staff.includes(actor.role) && actor.id !== current.requesterId) {
-        throw forbidden('Closing a ticket requires an admin, the IT director or the requester');
-      }
+    if (target === TicketStatus.rejected && !input.rejectionReason) {
+      throw badRequest('rejectionReason is required to reject a ticket');
+    }
+    if (target === TicketStatus.closed) {
       const outstanding = current.allocations.filter(
         (a) => a.status === AllocationStatus.checkedout || a.status === AllocationStatus.overdue,
       );
@@ -200,9 +201,9 @@ export async function updateTicket(id: string, input: UpdateTicketInput) {
         await tx.ticketItem.deleteMany({ where: { ticketId: id } });
         await tx.ticketItem.createMany({ data: itemData(input.items).map((d) => ({ ...d, ticketId: id })) });
       }
-      // Guarded by status so a concurrent approval cannot be followed by an edit.
+      // Guarded by status and owner so a concurrent approval cannot be followed by an edit.
       const edited = await tx.ticket.updateMany({
-        where: { id, status: TicketStatus.pending },
+        where: { id, status: TicketStatus.pending, requesterSub: p.sub },
         data: {
           title: input.title,
           description: input.description,
@@ -213,23 +214,26 @@ export async function updateTicket(id: string, input: UpdateTicketInput) {
       if (edited.count !== 1) throw conflict('Ticket changed state concurrently; reload and retry');
     }
 
-    if (target && actor) {
+    if (target) {
       const now = new Date();
       const data: Prisma.TicketUncheckedUpdateManyInput = { status: target };
       if (target === TicketStatus.approved || target === TicketStatus.rejected) {
-        data.reviewedById = actor.id;
+        data.reviewedBySub = p.sub;
         data.reviewedAt = now;
         data.rejectionReason = target === TicketStatus.rejected ? input.rejectionReason : null;
       }
       if (target === TicketStatus.closed) data.closedAt = now;
 
-      const moved = await tx.ticket.updateMany({ where: { id, status: current.status }, data });
+      const moved = await tx.ticket.updateMany({
+        where: { AND: [{ id, status: current.status }, ticketReadScope(p)] },
+        data,
+      });
       if (moved.count !== 1) throw conflict('Ticket changed state concurrently; reload and retry');
       await recordEvent(tx, {
         ticketId: id,
         fromStatus: current.status,
         toStatus: target,
-        actorId: actor.id,
+        actorSub: p.sub,
         note: input.note ?? input.rejectionReason ?? null,
       });
     } else if (editsContent) {
@@ -237,10 +241,11 @@ export async function updateTicket(id: string, input: UpdateTicketInput) {
         ticketId: id,
         fromStatus: TicketStatus.pending,
         toStatus: TicketStatus.pending,
-        actorId: input.actorId ?? null,
+        actorSub: p.sub,
         note: input.note ?? `edited: ${CONTENT_FIELDS.filter((f) => input[f] !== undefined).join(', ')}`,
       });
     }
+    await recordAudit(tx, { sub: p.sub, action: 'ticket.update', objectType: 'ticket', objectId: id });
 
     // Approval reserves (flags) the requested pools; rejection releases them.
     const assetIds = (await tx.ticketItem.findMany({ where: { ticketId: id }, select: { assetId: true } })).map(
@@ -250,13 +255,13 @@ export async function updateTicket(id: string, input: UpdateTicketInput) {
     await refreshAssetStatuses(tx, [...new Set([...assetIds, ...previousIds])]);
   });
 
-  const body = serializeTicketDetail(await loadTicket(id));
+  const body = serializeTicketDetail(await loadTicket(id, p), p);
   if (target) {
     logger.info('ticket_transition', {
       ticketId: id,
       from: current.status,
       to: target,
-      actorId: actor?.id,
+      actorSub: p.sub,
       hoursToReview: body.metrics.hoursToReview,
       hoursOpen: body.metrics.hoursOpen,
     });
@@ -265,13 +270,19 @@ export async function updateTicket(id: string, input: UpdateTicketInput) {
   return body;
 }
 
-/** Only pending requests can be deleted; anything reviewed stays for the audit trail. */
-export async function deleteTicket(id: string) {
-  const deleted = await prisma.ticket.deleteMany({ where: { id, status: TicketStatus.pending } });
-  if (deleted.count !== 1) {
-    const existing = await prisma.ticket.findUnique({ where: { id }, select: { status: true } });
-    if (!existing) throw notFound(`Ticket ${id} not found`);
-    throw conflict(`Only pending tickets can be deleted; ticket is ${existing.status}`);
-  }
+/** Only the requester can delete, and only while pending; anything reviewed stays for the audit trail. */
+export async function deleteTicket(p: Principal, id: string) {
+  const current = await prisma.ticket.findFirst({
+    where: { AND: [{ id }, ticketReadScope(p)] },
+    select: { status: true, requesterSub: true },
+  });
+  if (!current) throw notFound();
+  if (!canModifyOwnTicket(p, current.requesterSub)) throw forbidden();
+
+  await prisma.$transaction(async (tx) => {
+    const deleted = await tx.ticket.deleteMany({ where: { id, status: TicketStatus.pending, requesterSub: p.sub } });
+    if (deleted.count !== 1) throw conflict(`Only pending tickets can be deleted; ticket is ${current.status}`);
+    await recordAudit(tx, { sub: p.sub, action: 'ticket.delete', objectType: 'ticket', objectId: id });
+  });
   logger.info('ticket_deleted', { ticketId: id });
 }

@@ -12,3 +12,5 @@ pipeline-logs
 *.log
 Dockerfile
 docker-compose.yml
+keys
+*.pem

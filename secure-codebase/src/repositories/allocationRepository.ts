@@ -1,6 +1,6 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — data access for allocations: filters, includes, listing
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 — data access for allocations: the caller's read scope is part of every query
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review
@@ -9,20 +9,23 @@
 import type { Prisma } from '../generated/prisma/client.js';
 import type { AllocationStatus } from '../generated/prisma/enums.js';
 import { prisma } from '../lib/prisma.js';
+import { allocationReadScope } from '../auth/policy.js';
+import type { Principal } from '../auth/principal.js';
 import type { AllocationQuery } from '../validation/schemas.js';
 import { ACTIVE_ALLOCATION_STATUSES } from './assetRepository.js';
 
 export const allocationInclude = {
   asset: { select: { id: true, name: true, category: true, department: true } },
-  ticket: { select: { id: true, title: true, projectName: true, status: true } },
+  // requesterSub is needed server-side to decide key visibility; the serializer strips it.
+  ticket: { select: { id: true, title: true, projectName: true, status: true, requesterSub: true } },
   course: { select: { id: true, code: true, section: true, title: true } },
   lab: { select: { id: true, name: true } },
 } satisfies Prisma.AllocationInclude;
 
 export type AllocationRow = Prisma.AllocationGetPayload<{ include: typeof allocationInclude }>;
 
-export function buildAllocationWhere(query: AllocationQuery): Prisma.AllocationWhereInput {
-  const and: Prisma.AllocationWhereInput[] = [];
+export function buildAllocationWhere(query: AllocationQuery, principal: Principal): Prisma.AllocationWhereInput {
+  const and: Prisma.AllocationWhereInput[] = [allocationReadScope(principal)];
 
   const status = query.status ?? 'active';
   if (status === 'active') and.push({ status: { in: ACTIVE_ALLOCATION_STATUSES } });

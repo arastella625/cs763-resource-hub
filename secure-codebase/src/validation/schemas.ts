@@ -1,6 +1,6 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — Zod schemas for request bodies, path params and query strings
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 — strict allowlist Zod schemas for bodies, path params and query strings; no caller identity fields
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review
@@ -20,11 +20,12 @@ import {
 // ---------------------------------------------------------------------------
 
 const MONEY_PATTERN = /^\d{1,10}(\.\d{1,2})?$/;
+const MONEY_MAX_LENGTH = 13; // 10 digits + '.' + 2 decimals
 
-/** Positive amount with at most two decimals, given as a number or a numeric string. */
+/** Positive amount with at most two decimals, given as a number or a numeric string. Length is checked before the pattern (V2). */
 export const money = z
-  .union([z.number(), z.string()])
-  .refine((v) => MONEY_PATTERN.test(String(v)), 'must be a positive amount with at most 2 decimal places')
+  .union([z.number(), z.string().max(MONEY_MAX_LENGTH)])
+  .refine((v) => String(v).length <= MONEY_MAX_LENGTH && MONEY_PATTERN.test(String(v)), 'must be a positive amount with at most 2 decimal places')
   .transform((v) => Number(v))
   .pipe(z.number().positive());
 
@@ -36,7 +37,7 @@ export const uuidParam = (name: string) => z.object({ [name]: z.uuid({ message: 
 /** Accepts `?x=a,b` and `?x=a&x=b`; returns a validated, de-duplicated list. */
 function csvEnum<T extends string>(values: readonly [T, ...T[]]) {
   return z
-    .union([z.string(), z.array(z.string())])
+    .union([z.string().max(500), z.array(z.string().max(100)).max(20)])
     .transform((v) =>
       [...new Set((Array.isArray(v) ? v.join(',') : v).split(',').map((s) => s.trim()).filter(Boolean))],
     )
@@ -50,7 +51,7 @@ const booleanString = z.enum(['true', 'false']).transform((v) => v === 'true').o
 
 const pagination = {
   limit: z.coerce.number().int().min(1).max(200).default(50),
-  offset: z.coerce.number().int().min(0).default(0),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
 };
 
 const categoryValues = Object.values(AssetCategory) as [AssetCategory, ...AssetCategory[]];
@@ -88,7 +89,7 @@ export const updateAssetSchema = z
   .refine((v) => Object.keys(v).length > 0, 'at least one field is required');
 export type UpdateAssetInput = z.infer<typeof updateAssetSchema>;
 
-export const assetQuerySchema = z.object({
+export const assetQuerySchema = z.strictObject({
   category: csvEnum(categoryValues),
   status: csvEnum(assetStatusValues),
   kind: z.enum(['physical', 'license', 'voucher']).optional(),
@@ -103,7 +104,6 @@ export type AssetQuery = z.infer<typeof assetQuerySchema>;
 
 export const returnAssetSchema = z.strictObject({
   allocationId: z.uuid(),
-  actorId: z.uuid(),
   note: optionalText(1000),
 });
 export type ReturnAssetInput = z.infer<typeof returnAssetSchema>;
@@ -129,7 +129,6 @@ export const createTicketSchema = z
     description: optionalText(5000),
     projectName: optionalText(200),
     priority: z.enum(priorityValues).default('normal'),
-    requesterId: z.uuid(),
     courseId: z.uuid().optional(),
     labId: z.uuid().optional(),
     items: ticketItems,
@@ -148,16 +147,14 @@ export const updateTicketSchema = z
     priority: z.enum(priorityValues),
     items: ticketItems,
     status: z.enum(ticketStatusValues),
-    actorId: z.uuid(),
     rejectionReason: optionalText(2000),
     note: optionalText(2000),
   })
   .partial()
-  .refine((v) => Object.keys(v).length > 0, 'at least one field is required')
-  .refine((v) => !v.status || v.actorId, { message: 'actorId is required to change status', path: ['actorId'] });
+  .refine((v) => Object.keys(v).length > 0, 'at least one field is required');
 export type UpdateTicketInput = z.infer<typeof updateTicketSchema>;
 
-export const ticketQuerySchema = z.object({
+export const ticketQuerySchema = z.strictObject({
   status: csvEnum(ticketStatusValues),
   priority: csvEnum(priorityValues),
   category: csvEnum(categoryValues),
@@ -166,14 +163,14 @@ export const ticketQuerySchema = z.object({
   courseCode: queryString,
   section: queryString,
   project: queryString,
-  requesterId: queryUuid,
+  // A filter only: it is ANDed with the caller's read scope and can never widen it.
+  requesterSub: queryUuid,
   assetId: queryUuid,
   ...pagination,
 });
 export type TicketQuery = z.infer<typeof ticketQuerySchema>;
 
 export const allocateTicketSchema = z.strictObject({
-  actorId: z.uuid(),
   note: optionalText(2000),
 });
 export type AllocateTicketInput = z.infer<typeof allocateTicketSchema>;
@@ -182,7 +179,7 @@ export type AllocateTicketInput = z.infer<typeof allocateTicketSchema>;
 // Allocations
 // ---------------------------------------------------------------------------
 
-export const allocationQuerySchema = z.object({
+export const allocationQuerySchema = z.strictObject({
   courseId: queryUuid,
   labId: queryUuid,
   // 'active' (default) = checkedout + overdue + issued; 'all' = everything; or an explicit list.

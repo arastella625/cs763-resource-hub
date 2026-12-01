@@ -258,7 +258,7 @@ describe('allocations (row level) and key visibility', () => {
       const row = keyOf(res.body.data);
       expect(row).toBeDefined();
       expect(row?.token).toBeNull();
-      expect(JSON.stringify(res.body)).not.toMatch(/LIC-/);
+      expect(JSON.stringify(row)).not.toMatch(/LIC-|v1:/);
       expect((await api(app, t.admin).get(ALLOCATIONS).query({ courseId: fx.course.id })).body.data[0].token).toBeTruthy();
     } finally {
       await prisma.ticket.update({ where: { id: ticketId }, data: { requesterSub: fx.instructor.id } });

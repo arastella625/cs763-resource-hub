@@ -1,6 +1,6 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — data access for assets: filters, lookups, atomic stock changes, status refresh
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 — data access for assets: filters, lookups, atomic stock changes, status refresh, lock-friendly overdue flagging
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review
@@ -134,16 +134,28 @@ export function refreshAssetStatuses(db: Db, assetIds?: string[]) {
     WHERE s."id" = a."id" AND a."status" <> s.next_status`;
 }
 
-/** Flags checked-out physical units whose due date has passed. Returns affected asset ids. */
-export async function markOverdueAllocations(db: Db, now = new Date()) {
-  const due = await db.allocation.findMany({
+/** True when at least one checked-out unit is past its due date. A plain read: no locks, no write. */
+export async function hasOverdueCandidates(db: Db, now = new Date()) {
+  const row = await db.allocation.findFirst({
     where: { status: AllocationStatus.checkedout, dueAt: { lt: now } },
-    select: { id: true, assetId: true },
+    select: { id: true },
   });
-  if (due.length === 0) return [];
-  await db.allocation.updateMany({
-    where: { id: { in: due.map((d) => d.id) }, status: AllocationStatus.checkedout },
-    data: { status: AllocationStatus.overdue },
-  });
-  return [...new Set(due.map((d) => d.assetId))];
+  return row !== null;
+}
+
+/**
+ * Flags checked-out physical units whose due date has passed. Rows that another transaction
+ * (the allocation engine, a return) holds locked are skipped and picked up by the next sweep,
+ * so the sweep never waits on them. Returns the affected asset ids.
+ */
+export async function markOverdueAllocations(db: Db, now = new Date()) {
+  const rows = await db.$queryRaw<{ assetId: string }[]>`
+    UPDATE "Allocation" SET "status" = 'overdue'::"AllocationStatus"
+    WHERE "id" IN (
+      SELECT "id" FROM "Allocation"
+      WHERE "status" = 'checkedout'::"AllocationStatus" AND "dueAt" < ${now.toISOString()}::timestamp
+      FOR UPDATE SKIP LOCKED
+    )
+    RETURNING "assetId"`;
+  return [...new Set(rows.map((r) => r.assetId))];
 }

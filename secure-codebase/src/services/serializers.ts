@@ -1,14 +1,17 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — shapes database rows into API responses with computed metrics
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 — shapes rows into explicit DTOs; key values are decrypted only for callers the policy allows
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review
 // Confidence: pending
 
+import { canSeeKey } from '../auth/policy.js';
+import type { Principal } from '../auth/principal.js';
 import type { Allocation, Asset, Prisma } from '../generated/prisma/client.js';
 import { AllocationStatus } from '../generated/prisma/enums.js';
 import { kindOf } from '../lib/assetKinds.js';
+import { allocationTokenAad, decryptField } from '../lib/crypto.js';
 import type { TicketDetail, TicketListRow } from '../repositories/ticketRepository.js';
 
 const HOUR_MS = 3_600_000;
@@ -57,7 +60,13 @@ export function serializeAsset(asset: Asset, stats?: { active: number; overdue: 
 // Allocations
 // ---------------------------------------------------------------------------
 
-type AllocationWithAsset = Allocation & { asset: { category: Asset['category'] } & Record<string, unknown> };
+type AllocationRelations = {
+  asset: { category: Asset['category'] } & Record<string, unknown>;
+  ticket?: { id: string; title: string; projectName: string | null; status: string; requesterSub?: string };
+  course?: Record<string, unknown> | null;
+  lab?: Record<string, unknown> | null;
+};
+type AllocationInput = Allocation & AllocationRelations;
 
 /** Check-out duration tracking for physical units; null for digital allocations. */
 export function checkoutTracking(allocation: Allocation, category: Asset['category'], now = new Date()) {
@@ -77,12 +86,45 @@ export function checkoutTracking(allocation: Allocation, category: Asset['catego
   };
 }
 
-export function serializeAllocation<T extends AllocationWithAsset>(a: T, now = new Date()) {
-  const { creditAmount, ...rest } = a;
+/**
+ * Returns the key value only to admin and to the requester of the allocation's ticket (rule C1/C5);
+ * everyone else gets null. A value that fails authentication throws and the whole request is
+ * refused: partial or unauthenticated plaintext is never returned.
+ */
+function revealToken(a: Allocation, principal: Principal, requesterSub: string): string | null {
+  if (!canSeeKey(principal, requesterSub)) return null;
+  return decryptField(a.token, allocationTokenAad(a.id));
+}
+
+/** Explicit column list: a new column on Allocation does not reach clients until it is added here. */
+export function serializeAllocation(
+  a: AllocationInput,
+  viewer: { principal: Principal; requesterSub?: string },
+  now = new Date(),
+) {
+  const requesterSub = viewer.requesterSub ?? a.ticket?.requesterSub ?? '';
   return {
-    ...rest,
+    id: a.id,
+    ticketId: a.ticketId,
+    ticketItemId: a.ticketItemId,
+    assetId: a.assetId,
+    courseId: a.courseId,
+    labId: a.labId,
+    quantity: a.quantity,
+    creditAmount: toNumber(a.creditAmount),
+    token: revealToken(a, viewer.principal, requesterSub),
+    status: a.status,
+    allocatedBySub: a.allocatedBySub,
+    allocatedAt: a.allocatedAt,
+    dueAt: a.dueAt,
+    returnedAt: a.returnedAt,
+    returnedBySub: a.returnedBySub,
+    returnNote: a.returnNote,
+    asset: a.asset,
+    ...(a.ticket ? { ticket: { id: a.ticket.id, title: a.ticket.title, projectName: a.ticket.projectName, status: a.ticket.status } } : {}),
+    ...(a.course !== undefined ? { course: a.course } : {}),
+    ...(a.lab !== undefined ? { lab: a.lab } : {}),
     kind: kindOf(a.asset.category),
-    creditAmount: toNumber(creditAmount),
     tracking: checkoutTracking(a, a.asset.category, now),
   };
 }
@@ -126,10 +168,10 @@ export function ticketMetrics(t: TicketDetail, now = new Date()) {
   };
 }
 
-export function serializeTicketDetail(t: TicketDetail, now = new Date()) {
+export function serializeTicketDetail(t: TicketDetail, principal: Principal, now = new Date()) {
   return {
     ...serializeTicketSummary(t),
-    allocations: t.allocations.map((a) => serializeAllocation(a, now)),
+    allocations: t.allocations.map((a) => serializeAllocation(a, { principal, requesterSub: t.requesterSub }, now)),
     metrics: ticketMetrics(t, now),
   };
 }

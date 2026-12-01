@@ -1,14 +1,19 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
-// Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — allocation engine (atomic inventory deduction for approved tickets) and allocation reporting
+// Tool: Claude Code (claude-sonnet-5-5)
+// Prompt Summary: PA3 — allocation engine (admin only, keys encrypted before storage) and allocation reporting scoped to the caller
 // AI Contribution: ~100% (generated)
 // Human Modifications: none yet
 // Verification: pending human review
 // Confidence: pending
 
+import { randomUUID } from 'node:crypto';
+import { courseReadScope, labReadScope, requireAdmin } from '../auth/policy.js';
+import type { Principal } from '../auth/principal.js';
 import { Prisma } from '../generated/prisma/client.js';
-import { AllocationStatus, AssetCategory, PersonRole, TicketStatus } from '../generated/prisma/enums.js';
+import { AllocationStatus, AssetCategory, TicketStatus } from '../generated/prisma/enums.js';
 import { DEFAULT_CHECKOUT_PERIOD_DAYS, issueToken, kindOf } from '../lib/assetKinds.js';
+import { recordAudit } from '../lib/audit.js';
+import { allocationTokenAad, encryptField } from '../lib/crypto.js';
 import { conflict, notFound } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
@@ -16,7 +21,6 @@ import { buildAllocationWhere, findAllocations } from '../repositories/allocatio
 import { deductStock, refreshAssetStatuses } from '../repositories/assetRepository.js';
 import { findTicketDetail, recordEvent } from '../repositories/ticketRepository.js';
 import type { AllocateTicketInput, AllocationQuery } from '../validation/schemas.js';
-import { requireActor } from './actors.js';
 import { sweepOverdue } from './assetService.js';
 import { serializeAllocation, serializeTicketDetail, toNumber } from './serializers.js';
 
@@ -27,8 +31,8 @@ const DAY_MS = 86_400_000;
  * In a single transaction it claims the approved ticket, deducts every line from its pool
  * (all-or-nothing), and issues a license key / voucher code / hardware token per line.
  */
-export async function allocateTicket(ticketId: string, input: AllocateTicketInput) {
-  const actor = await requireActor(input.actorId, [PersonRole.admin], 'Executing an allocation');
+export async function allocateTicket(p: Principal, ticketId: string, input: AllocateTicketInput) {
+  requireAdmin(p);
 
   await prisma.$transaction(async (tx) => {
     const now = new Date();
@@ -36,11 +40,11 @@ export async function allocateTicket(ticketId: string, input: AllocateTicketInpu
     // Claim the ticket first: the status guard makes a second, concurrent allocate fail.
     const claimed = await tx.ticket.updateMany({
       where: { id: ticketId, status: TicketStatus.approved },
-      data: { status: TicketStatus.allocated, allocatedById: actor.id, allocatedAt: now },
+      data: { status: TicketStatus.allocated, allocatedBySub: p.sub, allocatedAt: now },
     });
     if (claimed.count !== 1) {
       const existing = await tx.ticket.findUnique({ where: { id: ticketId }, select: { status: true } });
-      if (!existing) throw notFound(`Ticket ${ticketId} not found`);
+      if (!existing) throw notFound();
       throw conflict(`Only approved tickets can be allocated; ticket is ${existing.status}`);
     }
 
@@ -60,7 +64,7 @@ export async function allocateTicket(ticketId: string, input: AllocateTicketInpu
       if (!ok) {
         // Throwing rolls back every deduction made so far and the ticket claim.
         const fresh = await tx.asset.findUnique({ where: { id: item.assetId } });
-        throw conflict(`Insufficient inventory for ${asset.name}`, {
+        throw conflict('Insufficient inventory', {
           assetId: item.assetId,
           requestedUnits: item.quantity,
           availableStock: fresh?.retiredAt ? 0 : (fresh?.availableStock ?? 0),
@@ -70,8 +74,11 @@ export async function allocateTicket(ticketId: string, input: AllocateTicketInpu
       }
 
       const loanDays = item.loanDays ?? asset.checkoutPeriodDays ?? DEFAULT_CHECKOUT_PERIOD_DAYS;
+      // The id is chosen here because it is the AAD that binds the ciphertext to this record.
+      const allocationId = randomUUID();
       await tx.allocation.create({
         data: {
+          id: allocationId,
           ticketId,
           ticketItemId: item.id,
           assetId: item.assetId,
@@ -79,9 +86,9 @@ export async function allocateTicket(ticketId: string, input: AllocateTicketInpu
           labId: t.labId,
           quantity: item.quantity,
           creditAmount: credit ?? null,
-          token: issueToken(kind),
+          token: encryptField(issueToken(kind), allocationTokenAad(allocationId)),
           status: kind === 'physical' ? AllocationStatus.checkedout : AllocationStatus.issued,
-          allocatedById: actor.id,
+          allocatedBySub: p.sub,
           allocatedAt: now,
           dueAt: kind === 'physical' ? new Date(now.getTime() + loanDays * DAY_MS) : null,
         },
@@ -92,16 +99,17 @@ export async function allocateTicket(ticketId: string, input: AllocateTicketInpu
       ticketId,
       fromStatus: TicketStatus.approved,
       toStatus: TicketStatus.allocated,
-      actorId: actor.id,
+      actorSub: p.sub,
       note: input.note ?? null,
     });
+    await recordAudit(tx, { sub: p.sub, action: 'ticket.allocate', objectType: 'ticket', objectId: ticketId });
     await refreshAssetStatuses(tx, [...assetById.keys()]);
   });
 
-  const body = serializeTicketDetail((await findTicketDetail(ticketId))!);
+  const body = serializeTicketDetail((await findTicketDetail(ticketId, p))!, p);
   logger.info('ticket_allocated', {
     ticketId,
-    actorId: actor.id,
+    actorSub: p.sub,
     allocations: body.allocations.length,
     unitsAllocated: body.metrics.unitsAllocated,
     creditAllocated: body.metrics.creditAllocated,
@@ -148,26 +156,30 @@ function allocationMetrics(rows: MetricRow[]) {
   return m;
 }
 
-/** GET /assets/allocations — allocations, checked-out metrics and issued keys per course or lab. */
-export async function listAllocations(query: AllocationQuery) {
+/**
+ * GET /assets/allocations — allocations, checked-out metrics and issued keys per course or lab.
+ * Rows and metrics cover only allocations the caller may read (scope is inside the WHERE); a
+ * course or lab filter the caller is not associated with is the same 404 as an unknown id.
+ */
+export async function listAllocations(p: Principal, query: AllocationQuery) {
   await sweepOverdue();
 
   let group: { type: 'course' | 'lab'; id: string; name: string } | null = null;
   if (query.courseId) {
-    const course = await prisma.course.findUnique({ where: { id: query.courseId } });
-    if (!course) throw notFound(`Course ${query.courseId} not found`);
+    const course = await prisma.course.findFirst({ where: { id: query.courseId, ...courseReadScope(p) } });
+    if (!course) throw notFound();
     group = { type: 'course', id: course.id, name: `${course.code}-${course.section} ${course.title}` };
   } else if (query.labId) {
-    const lab = await prisma.researchLab.findUnique({ where: { id: query.labId } });
-    if (!lab) throw notFound(`Research lab ${query.labId} not found`);
+    const lab = await prisma.researchLab.findFirst({ where: { id: query.labId, ...labReadScope(p) } });
+    if (!lab) throw notFound();
     group = { type: 'lab', id: lab.id, name: lab.name };
   }
 
   const now = new Date();
-  const { rows, total, all } = await findAllocations(buildAllocationWhere(query), query.limit, query.offset);
+  const { rows, total, all } = await findAllocations(buildAllocationWhere(query, p), query.limit, query.offset);
   return {
     group,
-    data: rows.map((r) => serializeAllocation(r, now)),
+    data: rows.map((r) => serializeAllocation(r, { principal: p }, now)),
     total,
     limit: query.limit,
     offset: query.offset,

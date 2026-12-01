@@ -1,0 +1,14 @@
+# Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
+# Tool: Claude Code (claude-sonnet-5-5)
+# Prompt Summary: PA3 — development-only override that publishes PostgreSQL on loopback for host-side npm test / npm run dev
+# AI Contribution: ~100% (generated)
+# Human Modifications: none yet
+# Verification: pending human review
+# Confidence: pending
+#
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db
+
+services:
+  db:
+    ports:
+      - "127.0.0.1:5432:5432"

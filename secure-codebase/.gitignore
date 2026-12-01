@@ -1,0 +1,6 @@
+# Local secrets and key material (never commit)
+.env
+.env.*
+!.env.example
+keys/
+*.pem

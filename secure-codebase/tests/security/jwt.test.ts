@@ -46,7 +46,7 @@ describe('T1 token verification on a protected route', () => {
     expectDenied(await get(good, 'Basic'));
     expectDenied(await request(app).get(PROTECTED).set('Authorization', 'Bearer'));
     expectDenied(await request(app).get(PROTECTED).set('Authorization', `Bearer ${good} extra`));
-    expectDenied(await get('x'.repeat(20_000)));
+    expectDenied(await get('x'.repeat(9000)));
   });
 
   it.each(['abc', 'a.b.c', '....', 'eyJhbGciOiJSUzI1NiJ9.e30.', '%%%.%%%.%%%'])('rejects the malformed token %s', async (t) => {

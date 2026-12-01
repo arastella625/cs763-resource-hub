@@ -52,7 +52,7 @@ export async function createFixtures(label: string) {
   async function cleanup() {
     const personIds = people.map((p) => p.id);
     await prisma.allocation.deleteMany({ where: { asset: { department } } });
-    await prisma.ticket.deleteMany({ where: { requesterId: { in: personIds } } });
+    await prisma.ticket.deleteMany({ where: { requesterSub: { in: personIds } } });
     await prisma.asset.deleteMany({ where: { department } });
     await prisma.course.deleteMany({ where: { id: course.id } });
     await prisma.researchLab.deleteMany({ where: { id: lab.id } });
