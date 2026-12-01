@@ -220,12 +220,25 @@ Asset search does not need to search the key value.
 
 3.4.b Peer repository — Domain 1: Project Artifact & Repository Indexer
 
-[Fill from PA3_domain_security_definitions.md, Domain 1, when you run on Alexa's repo. Summary:
-primary resource = Project (`/api/v1/projects/{project_id}`) and its artifacts; designated sensitive
-field = manuscript file content (encrypt the file bytes before storing, decrypt on download incl. zip,
-hash the plaintext). Row-level rules: any authenticated caller reads project profiles/metadata and
-search; only project members or `admin` may modify the project or its artifacts; only project members,
-`faculty_instructor` of the project's course/lab, or `admin` may download manuscript files.]
+Stack: Node.js / TypeScript / Express 5 / raw `pg` (SQL migrations, not an ORM) / PostgreSQL; file
+uploads via `multer` to `UPLOAD_DIR`; zip via `fflate`.
+Primary resource: the Project (`/api/v1/projects/{project_id}`) and its artifacts.
+Roles: `admin`; `faculty_instructor`; `student` (any other authenticated user). Project membership is
+stored on each project (the creator's token `sub` is added as a member at creation) and comes from the
+service's own data, never from the request body.
+Row-level authorization:
+- Any authenticated caller may read project profiles and artifact metadata and use the search endpoint.
+- Only members listed on the project, or `admin`, may update or delete the project and add, update or
+  delete its artifacts.
+- Only project members, a `faculty_instructor` of the project's course or lab, or `admin` may download
+  manuscript files (single file or zip).
+- For records the caller may not access, return 403 or 404 consistently (state which in the README).
+Designated sensitive field: manuscript file content (the binary uploaded to
+`/artifacts/manuscripts/{artifact_id}/file`), wherever it is stored (disk under `UPLOAD_DIR`, or DB).
+Encrypt the file bytes with AES-256-GCM (unique nonce per value, authentication tag alongside) before
+writing them to storage, and decrypt only when returning the file to an authorized caller, including
+inside the zip download. Compute the stored integrity hash over the plaintext. Search is metadata-only
+and is not affected by encryption.
 
 --------------------------------------------------------------------------------
 3.5 Iteration 2 Input (if used)
