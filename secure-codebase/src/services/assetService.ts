@@ -1,17 +1,19 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 // Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — asset inventory lifecycle: CRUD, overdue sweep and physical device returns
-// AI Contribution: ~100% (generated)
+// Prompt Summary: PA3 hardening — asset inventory lifecycle: read-only catalog for any caller, admin-only
+//                 create/update/retire/returns with audit records, overdue sweep for the scheduled job only
+// AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 // Human Modifications: none yet
-// Verification: pending human review
+// Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 
 import { Prisma } from '../generated/prisma/client.js';
-import { AllocationStatus, PersonRole, TicketStatus } from '../generated/prisma/enums.js';
+import { AllocationStatus, TicketStatus } from '../generated/prisma/enums.js';
 import { DEFAULT_CHECKOUT_PERIOD_DAYS, kindOf } from '../lib/assetKinds.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
+import type { AuthContext } from '../middleware/authenticate.js';
 import {
   allocationStatsByAsset,
   buildAssetWhere,
@@ -23,18 +25,28 @@ import {
 } from '../repositories/assetRepository.js';
 import { allocationInclude } from '../repositories/allocationRepository.js';
 import type { AssetQuery, CreateAssetInput, ReturnAssetInput, UpdateAssetInput } from '../validation/schemas.js';
-import { requireActor } from './actors.js';
-import { serializeAllocation, serializeAsset } from './serializers.js';
+import { callerPerson, requireRole } from './access.js';
+import { audit, auditTokenReveals, systemActor } from './audit.js';
+import { revealedAllocationIds, serializeAllocationRow, serializeAsset } from './serializers.js';
 
 const decimal = (n: number) => new Prisma.Decimal(n.toFixed(2));
 
-/** Flags overdue physical check-outs and refreshes the affected pools' status flags. */
+/**
+ * Flags overdue physical check-outs and refreshes the affected pools' status flags. Called only
+ * by the scheduled job (jobs/overdueJob.ts), never on a request path, so reads stay read-only.
+ */
 export async function sweepOverdue(now = new Date()) {
   return prisma.$transaction(async (tx) => {
-    const assetIds = await markOverdueAllocations(tx, now);
+    const flagged = await markOverdueAllocations(tx, now);
+    const assetIds = [...new Set(flagged.map((f) => f.assetId))];
     if (assetIds.length > 0) {
       await refreshAssetStatuses(tx, assetIds);
-      logger.info('allocations_marked_overdue', { assetIds });
+      await audit(
+        tx,
+        systemActor('overdue-sweep'),
+        flagged.map((f) => ({ action: 'allocation.marked_overdue' as const, entityType: 'allocation' as const, entityId: f.id })),
+      );
+      logger.info('allocations_marked_overdue', { assetIds, allocations: flagged.length });
     }
     return assetIds;
   });
@@ -42,12 +54,12 @@ export async function sweepOverdue(now = new Date()) {
 
 async function loadAsset(id: string) {
   const asset = await findActiveAsset(id);
-  if (!asset) throw notFound(`Asset ${id} not found`);
+  if (!asset) throw notFound(`asset ${id} not found`);
   return asset;
 }
 
+/** GET /assets — the catalog; any authenticated caller. Read-only. */
 export async function listAssets(query: AssetQuery) {
-  await sweepOverdue();
   const { rows, total } = await findAssets(buildAssetWhere(query), query.limit, query.offset);
   const stats = await allocationStatsByAsset(rows.map((r) => r.id));
   return {
@@ -58,8 +70,8 @@ export async function listAssets(query: AssetQuery) {
   };
 }
 
+/** GET /assets/:id — any authenticated caller. Read-only. */
 export async function getAsset(id: string) {
-  await sweepOverdue();
   const asset = await loadAsset(id);
   const stats = await allocationStatsByAsset([id]);
   return serializeAsset(asset, stats.get(id));
@@ -77,7 +89,8 @@ function checkKindSpecificFields(
   }
 }
 
-export async function createAsset(input: CreateAssetInput) {
+export async function createAsset(ctx: AuthContext, input: CreateAssetInput) {
+  requireRole(ctx, ['admin'], 'Creating assets');
   const kind = kindOf(input.category);
   checkKindSpecificFields(kind, input);
   if (kind === 'voucher' && input.creditTotal === undefined) {
@@ -99,14 +112,21 @@ export async function createAsset(input: CreateAssetInput) {
       },
     });
     await refreshAssetStatuses(tx, [created.id]);
+    await audit(tx, ctx, {
+      action: 'asset.created',
+      entityType: 'asset',
+      entityId: created.id,
+      details: { category: created.category, totalStock: created.totalStock },
+    });
     return tx.asset.findUniqueOrThrow({ where: { id: created.id } });
   });
 
-  logger.info('asset_created', { assetId: asset.id, category: asset.category, totalStock: asset.totalStock });
+  logger.info('asset_created', { assetId: asset.id, category: asset.category, totalStock: asset.totalStock, actorSub: ctx.sub });
   return serializeAsset(asset);
 }
 
-export async function updateAsset(id: string, input: UpdateAssetInput) {
+export async function updateAsset(ctx: AuthContext, id: string, input: UpdateAssetInput) {
+  requireRole(ctx, ['admin'], 'Updating assets');
   const current = await loadAsset(id);
   const kind = kindOf(current.category);
   if (input.category !== undefined && input.category !== current.category) {
@@ -156,10 +176,11 @@ export async function updateAsset(id: string, input: UpdateAssetInput) {
     }
 
     await refreshAssetStatuses(tx, [id]);
+    await audit(tx, ctx, { action: 'asset.updated', entityType: 'asset', entityId: id, details: { fields: Object.keys(input) } });
     return tx.asset.findUniqueOrThrow({ where: { id } });
   });
 
-  logger.info('asset_updated', { assetId: id, fields: Object.keys(input) });
+  logger.info('asset_updated', { assetId: id, fields: Object.keys(input), actorSub: ctx.sub });
   const stats = await allocationStatsByAsset([id]);
   return serializeAsset(updated, stats.get(id));
 }
@@ -168,7 +189,8 @@ export async function updateAsset(id: string, input: UpdateAssetInput) {
  * Retires (soft-deletes) an asset so allocation and ticket history stays intact.
  * Refused while physical units are still checked out or open tickets reference it.
  */
-export async function deleteAsset(id: string) {
+export async function deleteAsset(ctx: AuthContext, id: string) {
+  requireRole(ctx, ['admin'], 'Retiring assets');
   await loadAsset(id);
   const [outstanding, openTickets] = await Promise.all([
     prisma.allocation.count({
@@ -181,20 +203,24 @@ export async function deleteAsset(id: string) {
   if (outstanding > 0 || openTickets > 0) {
     throw conflict('Asset is still in use', { outstandingCheckouts: outstanding, openTickets });
   }
-  await prisma.asset.update({ where: { id }, data: { retiredAt: new Date() } });
-  logger.info('asset_retired', { assetId: id });
+  await prisma.$transaction(async (tx) => {
+    await tx.asset.update({ where: { id }, data: { retiredAt: new Date() } });
+    await audit(tx, ctx, { action: 'asset.retired', entityType: 'asset', entityId: id });
+  });
+  logger.info('asset_retired', { assetId: id, actorSub: ctx.sub });
 }
 
 /**
  * Processes the return of a checked-out physical device: closes the allocation with a
  * return timestamp and puts its units back into the pool, in one transaction.
  */
-export async function returnAsset(assetId: string, input: ReturnAssetInput) {
+export async function returnAsset(ctx: AuthContext, assetId: string, input: ReturnAssetInput) {
+  requireRole(ctx, ['admin'], 'Processing a return');
   const asset = await loadAsset(assetId);
   if (kindOf(asset.category) !== 'physical') {
-    throw badRequest(`Only physical assets can be returned; ${asset.name} is ${asset.category}`);
+    throw badRequest(`only physical assets can be returned; asset ${assetId} is ${asset.category}`);
   }
-  const actor = await requireActor(input.actorId, [PersonRole.admin, PersonRole.it_director], 'Processing a return');
+  const actor = await callerPerson(ctx);
 
   const quantity = await prisma.$transaction(async (tx) => {
     const returnedAt = new Date();
@@ -214,13 +240,19 @@ export async function returnAsset(assetId: string, input: ReturnAssetInput) {
     if (closed.count !== 1) {
       const existing = await tx.allocation.findUnique({ where: { id: input.allocationId } });
       if (!existing || existing.assetId !== assetId) {
-        throw notFound(`Allocation ${input.allocationId} not found for asset ${assetId}`);
+        throw notFound(`allocation ${input.allocationId} not found for asset ${assetId}`);
       }
-      throw conflict(`Allocation ${input.allocationId} is already ${existing.status}`);
+      throw conflict(`allocation ${input.allocationId} is already ${existing.status}`);
     }
     const { quantity: units } = await tx.allocation.findUniqueOrThrow({ where: { id: input.allocationId } });
     await restoreStock(tx, assetId, units);
     await refreshAssetStatuses(tx, [assetId]);
+    await audit(tx, ctx, {
+      action: 'allocation.returned',
+      entityType: 'allocation',
+      entityId: input.allocationId,
+      details: { assetId, quantity: units },
+    });
     return units;
   });
 
@@ -228,7 +260,8 @@ export async function returnAsset(assetId: string, input: ReturnAssetInput) {
     where: { id: input.allocationId },
     include: allocationInclude,
   });
-  const result = serializeAllocation(allocation);
+  const result = serializeAllocationRow(allocation, ctx);
+  await auditTokenReveals(ctx, revealedAllocationIds([result]));
   logger.info('asset_returned', {
     assetId,
     allocationId: allocation.id,
@@ -236,7 +269,7 @@ export async function returnAsset(assetId: string, input: ReturnAssetInput) {
     quantity,
     checkoutDurationHours: result.tracking?.checkoutDurationHours,
     returnedLate: result.tracking?.returnedLate,
-    actorId: actor.id,
+    actorSub: ctx.sub,
   });
   return { allocation: result, asset: await getAsset(assetId) };
 }

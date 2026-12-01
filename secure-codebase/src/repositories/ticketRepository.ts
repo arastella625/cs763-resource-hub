@@ -1,9 +1,9 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 // Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — data access for help desk tickets: filters, includes, event log
-// AI Contribution: ~100% (generated)
+// Prompt Summary: PA3 hardening — data access for help desk tickets: caller-scoped filters, includes, lifecycle event log
+// AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 // Human Modifications: none yet
-// Verification: pending human review
+// Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 
 import type { Prisma } from '../generated/prisma/client.js';
@@ -19,7 +19,8 @@ export const ACTIVE_TICKET_STATUSES: TicketStatus[] = [
   TicketStatus.allocated,
 ];
 
-const personSummary = { select: { id: true, name: true, email: true, role: true } } as const;
+// `sub` is used only to decide what the viewer may see; roles are never loaded for responses.
+const personSummary = { select: { id: true, name: true, email: true, sub: true } } as const;
 
 export const ticketListInclude = {
   requester: personSummary,
@@ -37,7 +38,7 @@ export const ticketDetailInclude = {
   allocatedBy: personSummary,
   events: { include: { actor: personSummary }, orderBy: { createdAt: 'asc' } },
   allocations: {
-    include: { asset: { select: { id: true, name: true, category: true } } },
+    include: { asset: { select: { id: true, name: true, category: true } }, allocatedBy: personSummary, returnedBy: personSummary },
     orderBy: { allocatedAt: 'asc' },
   },
 } satisfies Prisma.TicketInclude;
@@ -45,13 +46,13 @@ export const ticketDetailInclude = {
 export type TicketDetail = Prisma.TicketGetPayload<{ include: typeof ticketDetailInclude }>;
 export type TicketListRow = Prisma.TicketGetPayload<{ include: typeof ticketListInclude }>;
 
-export function buildTicketWhere(query: TicketQuery): Prisma.TicketWhereInput {
-  const and: Prisma.TicketWhereInput[] = [{ status: { in: query.status ?? ACTIVE_TICKET_STATUSES } }];
+/** `scope` is the caller's row-level filter (access.readableTicketsWhere); it is always ANDed in. */
+export function buildTicketWhere(query: TicketQuery, scope: Prisma.TicketWhereInput): Prisma.TicketWhereInput {
+  const and: Prisma.TicketWhereInput[] = [scope, { status: { in: query.status ?? ACTIVE_TICKET_STATUSES } }];
 
   if (query.priority) and.push({ priority: { in: query.priority } });
   if (query.courseId) and.push({ courseId: query.courseId });
   if (query.labId) and.push({ labId: query.labId });
-  if (query.requesterId) and.push({ requesterId: query.requesterId });
   if (query.courseCode) and.push({ course: { code: { equals: query.courseCode, mode: 'insensitive' } } });
   if (query.section) and.push({ course: { section: { equals: query.section, mode: 'insensitive' } } });
   if (query.project) {
@@ -88,14 +89,16 @@ export function findTicketDetail(id: string, db: Db = prisma) {
 
 export function recordEvent(
   db: Db,
-  event: { ticketId: string; fromStatus: TicketStatus | null; toStatus: TicketStatus; actorId?: string | null; note?: string | null },
+  event: { ticketId: string; fromStatus: TicketStatus | null; toStatus: TicketStatus; note?: string | null },
+  actor: { personId: string | null; sub: string },
 ) {
   return db.ticketEvent.create({
     data: {
       ticketId: event.ticketId,
       fromStatus: event.fromStatus,
       toStatus: event.toStatus,
-      actorId: event.actorId ?? null,
+      actorId: actor.personId,
+      actorSub: actor.sub,
       note: event.note ?? null,
     },
   });

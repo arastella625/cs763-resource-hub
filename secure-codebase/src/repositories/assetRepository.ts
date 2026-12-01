@@ -1,9 +1,9 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 // Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — data access for assets: filters, lookups, atomic stock changes, status refresh
-// AI Contribution: ~100% (generated)
+// Prompt Summary: PA3 hardening — data access for assets: filters, lookups, atomic stock changes, status refresh, overdue marking (job only)
+// AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 // Human Modifications: none yet
-// Verification: pending human review
+// Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 
 import { Prisma } from '../generated/prisma/client.js';
@@ -134,7 +134,7 @@ export function refreshAssetStatuses(db: Db, assetIds?: string[]) {
     WHERE s."id" = a."id" AND a."status" <> s.next_status`;
 }
 
-/** Flags checked-out physical units whose due date has passed. Returns affected asset ids. */
+/** Flags checked-out physical units whose due date has passed (scheduled job only). Returns the flagged rows. */
 export async function markOverdueAllocations(db: Db, now = new Date()) {
   const due = await db.allocation.findMany({
     where: { status: AllocationStatus.checkedout, dueAt: { lt: now } },
@@ -145,5 +145,5 @@ export async function markOverdueAllocations(db: Db, now = new Date()) {
     where: { id: { in: due.map((d) => d.id) }, status: AllocationStatus.checkedout },
     data: { status: AllocationStatus.overdue },
   });
-  return [...new Set(due.map((d) => d.assetId))];
+  return due;
 }

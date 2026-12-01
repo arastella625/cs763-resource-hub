@@ -1,9 +1,9 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 // Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — data access for allocations: filters, includes, listing
-// AI Contribution: ~100% (generated)
+// Prompt Summary: PA3 hardening — data access for allocations: filters, includes (with the ticket requester for key reveal), listing
+// AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 // Human Modifications: none yet
-// Verification: pending human review
+// Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 
 import type { Prisma } from '../generated/prisma/client.js';
@@ -12,17 +12,23 @@ import { prisma } from '../lib/prisma.js';
 import type { AllocationQuery } from '../validation/schemas.js';
 import { ACTIVE_ALLOCATION_STATUSES } from './assetRepository.js';
 
+const personRef = { select: { id: true, name: true, email: true, sub: true } } as const;
+
 export const allocationInclude = {
   asset: { select: { id: true, name: true, category: true, department: true } },
-  ticket: { select: { id: true, title: true, projectName: true, status: true } },
+  // requesterSub decides whether the caller may see the decrypted token; it is not serialized.
+  ticket: { select: { id: true, title: true, projectName: true, status: true, requesterSub: true } },
   course: { select: { id: true, code: true, section: true, title: true } },
   lab: { select: { id: true, name: true } },
+  allocatedBy: personRef,
+  returnedBy: personRef,
 } satisfies Prisma.AllocationInclude;
 
 export type AllocationRow = Prisma.AllocationGetPayload<{ include: typeof allocationInclude }>;
 
-export function buildAllocationWhere(query: AllocationQuery): Prisma.AllocationWhereInput {
-  const and: Prisma.AllocationWhereInput[] = [];
+/** `scope` is the caller's row-level filter (access.readableAllocationsWhere); it is always ANDed in. */
+export function buildAllocationWhere(query: AllocationQuery, scope: Prisma.AllocationWhereInput): Prisma.AllocationWhereInput {
+  const and: Prisma.AllocationWhereInput[] = [scope];
 
   const status = query.status ?? 'active';
   if (status === 'active') and.push({ status: { in: ACTIVE_ALLOCATION_STATUSES } });

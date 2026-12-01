@@ -1,9 +1,10 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 // Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — Zod schemas for request bodies, path params and query strings
-// AI Contribution: ~100% (generated)
+// Prompt Summary: PA3 hardening — strict Zod schemas for every write body (unknown fields rejected; no
+//                 caller-supplied identity such as actor or requester ids), path params and query strings
+// AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 // Human Modifications: none yet
-// Verification: pending human review
+// Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 
 import { z } from 'zod';
@@ -31,7 +32,13 @@ export const money = z
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optionalText = (max: number) => z.string().trim().max(max).nullish();
 
-export const uuidParam = (name: string) => z.object({ [name]: z.uuid({ message: `${name} must be a UUID` }) });
+export const uuidParam = (name: string) => z.strictObject({ [name]: z.uuid() });
+
+/**
+ * Body of endpoints that take none (DELETE). Anything other than an absent or empty JSON
+ * object is rejected. Identity is never read from a body: it comes from the verified token.
+ */
+export const emptyBodySchema = z.preprocess((v) => v ?? {}, z.strictObject({}));
 
 /** Accepts `?x=a,b` and `?x=a&x=b`; returns a validated, de-duplicated list. */
 function csvEnum<T extends string>(values: readonly [T, ...T[]]) {
@@ -88,7 +95,7 @@ export const updateAssetSchema = z
   .refine((v) => Object.keys(v).length > 0, 'at least one field is required');
 export type UpdateAssetInput = z.infer<typeof updateAssetSchema>;
 
-export const assetQuerySchema = z.object({
+export const assetQuerySchema = z.strictObject({
   category: csvEnum(categoryValues),
   status: csvEnum(assetStatusValues),
   kind: z.enum(['physical', 'license', 'voucher']).optional(),
@@ -103,7 +110,6 @@ export type AssetQuery = z.infer<typeof assetQuerySchema>;
 
 export const returnAssetSchema = z.strictObject({
   allocationId: z.uuid(),
-  actorId: z.uuid(),
   note: optionalText(1000),
 });
 export type ReturnAssetInput = z.infer<typeof returnAssetSchema>;
@@ -129,7 +135,6 @@ export const createTicketSchema = z
     description: optionalText(5000),
     projectName: optionalText(200),
     priority: z.enum(priorityValues).default('normal'),
-    requesterId: z.uuid(),
     courseId: z.uuid().optional(),
     labId: z.uuid().optional(),
     items: ticketItems,
@@ -148,16 +153,14 @@ export const updateTicketSchema = z
     priority: z.enum(priorityValues),
     items: ticketItems,
     status: z.enum(ticketStatusValues),
-    actorId: z.uuid(),
     rejectionReason: optionalText(2000),
     note: optionalText(2000),
   })
   .partial()
-  .refine((v) => Object.keys(v).length > 0, 'at least one field is required')
-  .refine((v) => !v.status || v.actorId, { message: 'actorId is required to change status', path: ['actorId'] });
+  .refine((v) => Object.keys(v).length > 0, 'at least one field is required');
 export type UpdateTicketInput = z.infer<typeof updateTicketSchema>;
 
-export const ticketQuerySchema = z.object({
+export const ticketQuerySchema = z.strictObject({
   status: csvEnum(ticketStatusValues),
   priority: csvEnum(priorityValues),
   category: csvEnum(categoryValues),
@@ -166,23 +169,24 @@ export const ticketQuerySchema = z.object({
   courseCode: queryString,
   section: queryString,
   project: queryString,
-  requesterId: queryUuid,
   assetId: queryUuid,
   ...pagination,
 });
 export type TicketQuery = z.infer<typeof ticketQuerySchema>;
 
-export const allocateTicketSchema = z.strictObject({
-  actorId: z.uuid(),
-  note: optionalText(2000),
-});
+export const allocateTicketSchema = z.preprocess(
+  (v) => v ?? {},
+  z.strictObject({
+    note: optionalText(2000),
+  }),
+);
 export type AllocateTicketInput = z.infer<typeof allocateTicketSchema>;
 
 // ---------------------------------------------------------------------------
 // Allocations
 // ---------------------------------------------------------------------------
 
-export const allocationQuerySchema = z.object({
+export const allocationQuerySchema = z.strictObject({
   courseId: queryUuid,
   labId: queryUuid,
   // 'active' (default) = checkedout + overdue + issued; 'all' = everything; or an explicit list.
