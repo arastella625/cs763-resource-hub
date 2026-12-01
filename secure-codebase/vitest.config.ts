@@ -1,17 +1,19 @@
 // Stack: TypeScript / Node 24 / Express 5 / Prisma 7 / PostgreSQL
 // Tool: Claude Code (claude-opus-5-5)
-// Prompt Summary: PA2 functional baseline — Vitest config: env loading, migration global setup, sequential DB tests
-// AI Contribution: ~100% (generated)
+// Prompt Summary: PA3 hardening — Vitest config: env loading (database, JWT/JWKS, encryption key, test signing key),
+//                 migration global setup, sequential DB tests
+// AI Contribution: ~100% (generated; PA2 baseline + PA3 security changes)
 // Human Modifications: none yet
-// Verification: pending human review
+// Human Verification Trail: [placeholder: reviewer / date / what was checked]
 // Confidence: pending
 
 import { existsSync } from 'node:fs';
 import { defineConfig } from 'vitest/config';
 
-// Integration tests talk to the real PostgreSQL in DATABASE_URL. Locally that comes from
-// .env (the docker compose db); CI sets it in the environment.
-if (!process.env.DATABASE_URL && existsSync('.env')) process.loadEnvFile('.env');
+// Integration tests talk to the real PostgreSQL in DATABASE_URL and need the auth/crypto settings
+// (JWT_*, JWKS_PATH, TOKEN_ENCRYPTION_KEY, TEST_SIGNING_KEY_PATH). Locally they come from .env;
+// variables already set in the environment (CI) take precedence over the file.
+if (existsSync('.env')) process.loadEnvFile('.env');
 process.env.LOG_LEVEL ??= 'silent';
 
 export default defineConfig({
