@@ -32,7 +32,7 @@ SECTION 1: REPOSITORIES
 | Domain module | Domain 2: Resource Allocation & Help Desk Hub | Domain 1: Project Artifact & Repository Indexer |
 | Stack | Node.js / TypeScript / Express / Prisma / PostgreSQL | Node.js / TypeScript / Express 5 / raw `pg` (SQL migrations) / PostgreSQL 16 |
 | Starting tag | pa2 (code baseline committed at 0d7220f) | pa2 (https://github.com/alexastein/pp-artifact-indexer/releases/tag/pa2) |
-| pa3-measured tag | 6f5e788 | e7d5914 (tag pending) |
+| pa3-measured tag | 6f5e788 | pa3-measured @ e7d5914 |
 | Iterations used (max 2) | 1 | 2 |
 | Builds in Docker at pa3-measured | Yes | Yes |
 | Scan tool(s) used | Semgrep 1.183.0, Trivy 0.76.1 (SonarQube deferred to a push) | Semgrep |
@@ -84,7 +84,7 @@ Semgrep-detected findings; the authentication / authorization / encryption rows 
 (targeted through the unchanged §3.1-§3.3 and the Domain 1 §3.4.b, not SAST-detected) and verified by
 the peer's 112-test suite. Builds under docker compose and runs as non-root. Two documented Semgrep
 suppressions: a reviewed `nosemgrep` on the fixed download line, and the harness `keys/private.pem` in
-`.semgrepignore` (a git- and docker-ignored test key). pa3-measured end commit: e7d5914 (tag pending).
+`.semgrepignore` (a git- and docker-ignored test key). pa3-measured end commit: e7d5914 (tagged pa3-measured in the peer clone; fork/push pending).
 
 ================================================================================
 

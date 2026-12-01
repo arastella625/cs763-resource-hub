@@ -45,7 +45,7 @@ Brief reason: This keeps our tests coupled to ensure we are structurally reducin
 | Repository | Starting tag | Iterations used | Ending tag | Build result at pa3-measured |
 |---|---|---|---|---|
 | Own | pa2 (code baseline committed at `0d7220f`) | 1 | pa3-measured (`6f5e788`) | Builds |
-| Peer | pa2 (alexastein/pp-artifact-indexer) | 2 | pa3-measured (e7d5914, tag pending) | Builds |
+| Peer | pa2 (alexastein/pp-artifact-indexer) | 2 | pa3-measured (e7d5914) | Builds |
 
 ================================================================================
 
