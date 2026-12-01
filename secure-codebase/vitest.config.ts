@@ -19,6 +19,8 @@ export default defineConfig({
     environment: 'node',
     include: ['tests/**/*.test.ts'],
     globalSetup: ['tests/helpers/globalSetup.ts'],
+    // Runtime key pair, issuer, audience and encryption key for every test file (nothing committed).
+    setupFiles: ['tests/helpers/setupEnv.ts'],
     // Test files share one database; run them one after another.
     fileParallelism: false,
     testTimeout: 20_000,
