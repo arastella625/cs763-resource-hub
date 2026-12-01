@@ -43,6 +43,13 @@ describe('field encryption primitives', () => {
     expect(() => decryptField(`v2:${nonce}:${body}`, aad('one'))).toThrow();
     expect(() => decryptField('LIC-PLAINTEXT', aad('one'))).toThrow();
   });
+
+  it('refuses a ciphertext whose authentication tag was shortened to 12 bytes', () => {
+    const [v, nonce, body] = encryptField('secret-value', aad('one')).split(':') as [string, string, string];
+    const raw = Buffer.from(body, 'base64');
+    const shortTag = Buffer.concat([raw.subarray(0, raw.length - 16), raw.subarray(raw.length - 16, raw.length - 4)]);
+    expect(() => decryptField(`${v}:${nonce}:${shortTag.toString('base64')}`, aad('one'))).toThrow();
+  });
 });
 
 describe('FIELD_ENCRYPTION_KEY loading (startup fails without a valid key)', () => {

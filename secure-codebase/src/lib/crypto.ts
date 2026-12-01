@@ -2,7 +2,7 @@
 // Tool: Claude Code (claude-sonnet-5-5)
 // Prompt Summary: PA3 — AES-256-GCM field encryption (v1:<nonce>:<ciphertext+tag>) with record-bound AAD, and FIELD_ENCRYPTION_KEY loading
 // AI Contribution: ~100% (generated)
-// Human Modifications: none yet
+// Human Modifications: none yet (iteration 2: pinned GCM authTagLength to 16 on cipher and decipher)
 // Verification: pending human review
 // Confidence: pending
 
@@ -36,7 +36,7 @@ export const allocationTokenAad = (allocationId: string) => `Allocation|token|${
 
 export function encryptField(plaintext: string, aad: string, key = fieldKey()): string {
   const nonce = randomBytes(NONCE_BYTES);
-  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG_BYTES });
   cipher.setAAD(Buffer.from(aad, 'utf8'));
   const body = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final(), cipher.getAuthTag()]);
   return `${VERSION}:${nonce.toString('base64')}:${body.toString('base64')}`;
@@ -49,7 +49,7 @@ export function decryptField(value: string, aad: string, key = fieldKey()): stri
   const nonce = Buffer.from(parts[1]!, 'base64');
   const body = Buffer.from(parts[2]!, 'base64');
   if (nonce.length !== NONCE_BYTES || body.length < TAG_BYTES) throw new Error('malformed ciphertext');
-  const decipher = createDecipheriv('aes-256-gcm', key, nonce);
+  const decipher = createDecipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG_BYTES });
   decipher.setAAD(Buffer.from(aad, 'utf8'));
   decipher.setAuthTag(body.subarray(body.length - TAG_BYTES));
   return Buffer.concat([decipher.update(body.subarray(0, body.length - TAG_BYTES)), decipher.final()]).toString('utf8');

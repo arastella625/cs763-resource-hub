@@ -94,3 +94,9 @@ deny-by-default CORS, unhandled-rejection handling, secrets only from the enviro
 - **Seed data and `mock-data/principals.json`** use fixed example ids and are for local use only.
 - **Base-image CVEs** (triage S4, S5) are not addressed; rebuild on a patched base image.
 - The Docker build and run were verified locally with Docker Desktop on the host; the CI workflow now points at `secure-codebase/` but has not been run from this session (nothing was pushed).
+
+## Iteration 2 triage
+
+| Finding | Disposition | Action |
+|---|---|---|
+| `javascript.node-crypto.security.gcm-no-tag-length` at `src/lib/crypto.ts` (`createDecipheriv`) | True positive, introduced by the iteration 1 field encryption code | Pass `{ authTagLength: 16 }` to `createDecipheriv` and `createCipheriv` so a shortened tag is rejected. Test: `tests/security/encryption.test.ts` ("shortened to 12 bytes"). No suppression added. |
