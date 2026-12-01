@@ -250,6 +250,17 @@ describe('allocations (row level) and key visibility', () => {
     expect(foreignCourse.body).toEqual(unknownCourse.body);
   });
 
+  it('does not reveal which assets a course holds through the catalog course filter', async () => {
+    const own = await api(app, t.instructor).get(ASSETS).query({ courseId: fx.course.id });
+    expect(own.body.total).toBeGreaterThan(0);
+    for (const token of [t.otherInstructor, t.advisor, t.student]) {
+      const res = await api(app, token).get(ASSETS).query({ courseId: fx.course.id });
+      expect(res.status).toBe(200);
+      expect(res.body.total).toBe(0);
+    }
+    expect((await api(app, t.admin).get(ASSETS).query({ courseId: fx.course.id })).body.total).toBeGreaterThan(0);
+  });
+
   it('gives an associated faculty member who is not the requester the row but no key', async () => {
     const stranger = randomUUID();
     await prisma.ticket.update({ where: { id: ticketId }, data: { requesterSub: stranger } });

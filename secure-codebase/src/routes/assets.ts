@@ -26,7 +26,7 @@ assetsRouter.post('/', async (req, res) => {
 });
 
 assetsRouter.get('/', async (req, res) => {
-  res.json(await assets.listAssets(assetQuerySchema.parse(req.query)));
+  res.json(await assets.listAssets(principalOf(req), assetQuerySchema.parse(req.query)));
 });
 
 assetsRouter.get('/:asset_id', async (req, res) => {

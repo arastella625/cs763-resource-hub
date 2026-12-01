@@ -72,9 +72,9 @@ async function loadAsset(id: string) {
   return asset;
 }
 
-export async function listAssets(query: AssetQuery) {
+export async function listAssets(p: Principal, query: AssetQuery) {
   await sweepOverdue();
-  const { rows, total } = await findAssets(buildAssetWhere(query), query.limit, query.offset);
+  const { rows, total } = await findAssets(buildAssetWhere(query, p), query.limit, query.offset);
   const stats = await allocationStatsByAsset(rows.map((r) => r.id));
   return {
     data: rows.map((r) => serializeAsset(r, stats.get(r.id))),

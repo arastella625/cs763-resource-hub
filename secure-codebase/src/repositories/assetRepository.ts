@@ -8,6 +8,8 @@
 
 import { Prisma } from '../generated/prisma/client.js';
 import { AllocationStatus } from '../generated/prisma/enums.js';
+import { allocationReadScope } from '../auth/policy.js';
+import type { Principal } from '../auth/principal.js';
 import { categoriesOfKind } from '../lib/assetKinds.js';
 import { prisma } from '../lib/prisma.js';
 import type { AssetQuery } from '../validation/schemas.js';
@@ -20,7 +22,11 @@ export const ACTIVE_ALLOCATION_STATUSES: AllocationStatus[] = [
   AllocationStatus.issued,
 ];
 
-export function buildAssetWhere(query: AssetQuery): Prisma.AssetWhereInput {
+/**
+ * The catalog itself is readable by every caller. The course/lab filter, however, reveals which group holds
+ * which asset, so its subquery carries the caller's allocation read scope.
+ */
+export function buildAssetWhere(query: AssetQuery, principal: Principal): Prisma.AssetWhereInput {
   const and: Prisma.AssetWhereInput[] = [{ retiredAt: null }];
 
   if (query.category) and.push({ category: { in: query.category } });
@@ -41,6 +47,7 @@ export function buildAssetWhere(query: AssetQuery): Prisma.AssetWhereInput {
     and.push({
       allocations: {
         some: {
+          AND: [allocationReadScope(principal)],
           status: { in: ACTIVE_ALLOCATION_STATUSES },
           ...(query.courseId ? { courseId: query.courseId } : {}),
           ...(query.labId ? { labId: query.labId } : {}),
