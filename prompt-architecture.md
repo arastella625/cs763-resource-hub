@@ -248,7 +248,7 @@ Iteration 2 may add only the scan output from iteration 1. State what was added.
 
 | Repository | Scan output added (tool, file or excerpt location) |
 |---|---|
-| Own | [fill if you run a 2nd iteration] |
+| Own | n/a — single iteration (no iteration-2 scan input) |
 | Peer | Semgrep iteration-1 report (reports/semgrep-iter1.json): the manuscript-download XSS finding |
 
 ================================================================================
