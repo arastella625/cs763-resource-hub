@@ -1,0 +1,49 @@
+############ PA4 — AUTHORIZATION & INJECTION VALIDATION ############
+Generated: 2026-12-07T23:50Z   naive=:3000  secure=:3100
+
+### A. Row-level authorization on a single ticket read (CWE-862) — SECURE ###
+Ticket 55555555-0000-4000-8000-000000000001 is owned by epark; 55555555-0000-4000-8000-000000000003 is owned by mhale.
+epark  reads OWN ticket            -> HTTP 200   (expect 200)
+epark  reads mhale's ticket        -> HTTP 404   (expect 404 — hidden, not 403)
+mhale  reads epark's ticket        -> HTTP 404   (expect 404)
+admin  reads epark's ticket        -> HTTP 200   (expect 200 — admin sees all)
+student reads epark's ticket       -> HTTP 403   (expect 403 — role gate)
+
+List scoping (all five statuses + limit 200, so counts reflect ownership, not the active-only default):
+   epark list total   = 2   (expect 2 — only epark's)
+   mhale list total   = 3   (expect 3 — only mhale's)
+   admin list total   = 10   (expect 10 — all)
+   student list total = 0   (expect 0)
+
+NAIVE has no identity model at all — any ticket is readable with no token:
+   GET /api/v1/assets/tickets/55555555-0000-4000-8000-000000000001  no token -> HTTP 200   (expect 200)
+
+### B. SQL injection via query parameters and path params (both targets) ###
+Free-text filter 'project' with a classic injection string:
+   NAIVE  ?project=' OR '1'='1'--  -> HTTP 200
+   SECURE ?project=' OR '1'='1'--  -> HTTP 200
+   NAIVE body leaks a SQL/ORM error? -> no
+   NAIVE rows returned for that filter = 0   (a real injection would dump all rows)
+UUID-typed param rejects the same string at the edge (Zod):
+   NAIVE  ?courseId=' OR 1=1       -> HTTP 400   (expect 400)
+   SECURE ?courseId=' OR 1=1       -> HTTP 400   (expect 400)
+Injection in the UUID PATH param (both reject — the string never reaches a query):
+   NAIVE  GET /api/v1/assets/tickets/' OR 1=1--       -> HTTP 400   (rejected; naive maps a bad id to 404)
+   SECURE GET /api/v1/assets/tickets/' OR 1=1--       -> HTTP 400   (rejected; 400 at the Zod uuid guard)
+
+### C. Identity spoofing + stored XSS via a forged ticket (CWE-862 / CWE-79) ###
+Target identity epark=11111111-0000-4000-8000-000000000001  course=22222222-0000-4000-8000-000000000001  asset=44444444-0000-4000-8000-000000000001
+NAIVE POST /api/v1/assets/tickets  (NO token, requesterId set to epark):
+   -> HTTP 201   (201 = ticket forged in epark's name with no credentials)
+   read back ticket 0e67a480-72a7-44a5-a9c7-d93e117ca83e:
+   requester recorded as = Dr. Elena Park / epark@university.example
+   title stored/returned VERBATIM with the <script> payload (no sanitization) -> stored-XSS sink present
+SECURE rejects the same forgery:
+   SECURE POST /api/v1/assets/tickets  NO token            -> HTTP 401   (expect 401)
+   SECURE POST /api/v1/assets/tickets  epark token + requesterId field -> HTTP 400   (expect 400 — identity comes from the token, 'requesterId' is an unknown field)
+
+### cleanup: delete the forged naive ticket ###
+   DELETE /api/v1/assets/tickets/0e67a480-72a7-44a5-a9c7-d93e117ca83e -> HTTP 204
+   still present? HTTP 404   (expect 404)
+
+############ END ############
